@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { RunnerService, type RunRecord, type RunRequest } from './services/runner-service';
 import type { SalesforceService } from './services/salesforce-service';
 
@@ -71,6 +72,10 @@ function withScreenshotData<T>(value: T): T {
       node.forEach(visit);
     } else if (node && typeof node === 'object') {
       const record = node as Record<string, unknown>;
+      if (typeof record.videoPath === 'string' && record.videoPath) {
+        // Player source for Executions; the file itself stays on disk.
+        record.videoFileUrl = pathToFileURL(record.videoPath).toString();
+      }
       if (typeof record.screenshot === 'string' && record.screenshot) {
         try {
           const data = fs.readFileSync(record.screenshot);

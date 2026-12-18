@@ -306,6 +306,18 @@ export const STEP_TYPES: readonly StepTypeDefinition[] = [
     status: 'available',
   },
   {
+    id: 'salesforce.convertLead',
+    label: 'Convert Lead',
+    category: 'Salesforce',
+    description: 'Convert a Lead into an Account, Contact, and optionally an Opportunity.',
+    parameters: [
+      p('leadId', 'string', true, 'Lead record id, may be a {Variable} reference.'),
+      p('createOpportunity', 'boolean', false, 'Create an Opportunity on conversion. Defaults to true.'),
+      OUTPUT,
+    ],
+    status: 'available',
+  },
+  {
     id: 'salesforce.apex',
     label: 'Run Apex',
     category: 'Salesforce',

@@ -27,6 +27,7 @@ const EXPECTED_LABELS: Record<string, string[]> = {
     'Update Object',
     'Delete Object',
     'SOQL Query',
+    'Convert Lead',
     'Run Apex',
     'Navigate',
   ],
@@ -109,6 +110,10 @@ describe('step palette', () => {
 
   test('lookup by id works and unknown ids return undefined', () => {
     assert.equal(getStepType('api.create')?.label, 'Create Object');
+    const convert = getStepType('salesforce.convertLead');
+    assert.equal(convert?.category, 'Salesforce');
+    assert.equal(convert?.status, 'available');
+    assert.deepEqual(convert?.parameters.map((x) => x.name), ['leadId', 'createOpportunity', 'output']);
     assert.equal(getStepType('nope.nope'), undefined);
   });
 });

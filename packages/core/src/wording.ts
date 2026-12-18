@@ -39,6 +39,8 @@ export function stepWording(step: Step): string {
       if (step.object && step.recordId) return `Open ${step.object} record ${step.recordId}`;
       if (step.object) return `Open the ${step.object} list`;
       return `Open ${step.url ?? 'page'}`;
+    case 'salesforce.convertLead':
+      return `Convert Lead ${step.leadId}`;
     case 'salesforce.apex':
       return `Run Apex ${step.className}${step.method ? `.${step.method}` : ''}`;
     case 'ui.screen':

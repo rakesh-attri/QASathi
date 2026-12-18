@@ -138,3 +138,51 @@ test('demo seed and HTML report', () => {
   assert.match(html, /Create and Convert Lead — failed/);
   assert.match(html, /Company field is required/);
 });
+
+test('run video path is recorded in history and report after driver close', async () => {
+  const dir = tempDir();
+  let seenVideoDir;
+  const ui = {
+    videoPath: undefined,
+    close: async () => { ui.videoPath = path.join(seenVideoDir, 'run.webm'); },
+  };
+  const service = new RunnerService({
+    session,
+    runsDir: dir,
+    onEvent: () => {},
+    createDrivers: async (_session, _screenshotDir, videoDir) => {
+      seenVideoDir = videoDir;
+      return { ui, api: {} };
+    },
+    runEngine: fakeEngine([
+      { stepId: 'step-1', path: '1', type: 'salesforce.connect', label: 'Connect', status: 'passed', durationMs: 10 },
+    ]),
+  });
+  const record = await service.start({ testCase });
+  assert.ok(seenVideoDir.startsWith(dir), 'video records under runs/<runId>/');
+  assert.equal(record.videoPath, path.join(seenVideoDir, 'run.webm'));
+  assert.equal(service.history()[0].videoPath, record.videoPath);
+  const html = buildReportHtml(record);
+  assert.match(html, /Run video/);
+  assert.match(html, /<video[^>]+src="file:/);
+});
+
+test('video warning is kept on the record and shown in the report', async () => {
+  const service = new RunnerService({
+    session,
+    runsDir: tempDir(),
+    onEvent: () => {},
+    createDrivers: async () => ({
+      ui: { videoWarning: 'Run video was not recorded: ffmpeg missing.', close: async () => {} },
+      api: {},
+    }),
+    runEngine: fakeEngine([
+      { stepId: 'step-1', path: '1', type: 'salesforce.connect', label: 'Connect', status: 'passed', durationMs: 10 },
+    ]),
+  });
+  const record = await service.start({ testCase });
+  assert.equal(record.status, 'passed');
+  assert.equal(record.videoPath, undefined);
+  assert.match(record.videoWarning, /ffmpeg missing/);
+  assert.match(buildReportHtml(record), /ffmpeg missing/);
+});

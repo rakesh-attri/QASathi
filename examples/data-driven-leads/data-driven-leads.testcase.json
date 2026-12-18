@@ -1,0 +1,11 @@
+{
+  "formatVersion": 1,
+  "name": "Data-Driven Lead Creation",
+  "connection": "DemoEnv",
+  "steps": [
+    { "id": "s1", "type": "salesforce.connect", "connection": "DemoEnv" },
+    { "id": "s2", "type": "api.create", "object": "Lead", "fields": { "LastName": "{LastName}", "Company": "{Company}", "Email": "{Email}", "Status": "{Status}" }, "output": { "id": "LeadId" } },
+    { "id": "s3", "type": "api.soql", "query": "SELECT Id, Status FROM Lead WHERE Id = '{LeadId}'", "assert": [ { "field": "Status", "equals": "{Status}" } ] },
+    { "id": "s4", "type": "api.delete", "object": "Lead", "recordId": "{LeadId}" }
+  ]
+}

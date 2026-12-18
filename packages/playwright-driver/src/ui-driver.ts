@@ -27,6 +27,30 @@ export interface PlaywrightUiDriverOptions {
   timeoutMs?: number;
   /** Explicit Chromium executable; overrides bundled Chromium discovery. */
   executablePath?: string;
+  /**
+   * Directory for the run video (WebM). When set, the browser context
+   * records video; after close() the file path is on `videoPath`.
+   * If recording cannot start (for example Playwright's ffmpeg binary
+   * is missing) the run continues without video and `videoWarning`
+   * explains why — recording never crashes a run.
+   */
+  recordVideoDir?: string;
+  /** Video frame size. Default 1280x720. */
+  recordVideoSize?: { width: number; height: number };
+  /** Called with a plain-language warning when video cannot be recorded. */
+  onWarning?: (message: string) => void;
+}
+
+/** Plain-language warning for a video-recording failure. */
+export function describeVideoError(error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  if (/ffmpeg/i.test(detail)) {
+    return (
+      "Run video was not recorded: Playwright's ffmpeg binary is missing. " +
+      "Run `npx playwright install ffmpeg` once, then run again. The test itself was not affected."
+    );
+  }
+  return `Run video was not recorded (${detail.split("\n")[0]}). The test itself was not affected.`;
 }
 
 function interpolate(template: string, values: Record<string, string>): string {
@@ -65,9 +89,26 @@ export class PlaywrightUiDriver implements UiDriver {
   #context?: BrowserContext;
   #page?: Page;
   #screenshotCount = 0;
+  #videoPath?: string;
+  #videoWarning?: string;
 
   constructor(options: PlaywrightUiDriverOptions = {}) {
     this.#options = options;
+  }
+
+  /** Path of the recorded run video; set after close() when recording worked. */
+  get videoPath(): string | undefined {
+    return this.#videoPath;
+  }
+
+  /** Why no video was recorded, when recordVideoDir was set but recording failed. */
+  get videoWarning(): string | undefined {
+    return this.#videoWarning;
+  }
+
+  /** True when this driver was asked to record video. */
+  get recordingVideo(): boolean {
+    return Boolean(this.#options.recordVideoDir);
   }
 
   get page(): Page {
@@ -97,13 +138,54 @@ export class PlaywrightUiDriver implements UiDriver {
       }
       if (!launched) throw bundledError;
     }
+    await this.#openContext();
+    this.#page!.setDefaultTimeout(this.#options.timeoutMs ?? 15000);
+  }
+
+  /**
+   * Open the browser context, recording video when recordVideoDir is set.
+   * Recording failures (missing ffmpeg, unwritable directory) warn and
+   * fall back to a plain context so the run itself never crashes.
+   */
+  async #openContext(): Promise<void> {
+    const dir = this.#options.recordVideoDir;
+    if (dir) {
+      try {
+        await mkdir(dir, { recursive: true });
+        this.#context = await this.#browser!.newContext({
+          recordVideo: {
+            dir,
+            size: this.#options.recordVideoSize ?? { width: 1280, height: 720 },
+          },
+        });
+        // Missing ffmpeg surfaces here, at first page creation.
+        this.#page = await this.#context.newPage();
+        return;
+      } catch (error) {
+        this.#videoWarning = describeVideoError(error);
+        this.#options.onWarning?.(this.#videoWarning);
+        await this.#context?.close().catch(() => undefined);
+        this.#context = undefined;
+        this.#page = undefined;
+      }
+    }
     this.#context = await this.#browser!.newContext();
     this.#page = await this.#context.newPage();
-    this.#page.setDefaultTimeout(this.#options.timeoutMs ?? 15000);
   }
 
   async close(): Promise<void> {
+    // Capture the video handle before closing; the file is finalised
+    // when the context closes, then its path becomes available.
+    const video = this.#page?.video() ?? null;
     await this.#context?.close().catch(() => undefined);
+    if (video && this.#options.recordVideoDir && !this.#videoWarning) {
+      try {
+        this.#videoPath = await video.path();
+      } catch (error) {
+        this.#videoWarning = describeVideoError(error);
+        this.#options.onWarning?.(this.#videoWarning);
+      }
+    }
     await this.#browser?.close().catch(() => undefined);
     this.#browser = undefined;
     this.#context = undefined;

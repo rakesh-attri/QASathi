@@ -57,6 +57,12 @@ export interface ApiDeleteStep extends BaseStep {
   object: string;
   id: string;
 }
+export interface ConvertLeadStep extends BaseStep {
+  type: "salesforce.convertLead";
+  leadId: string;
+  createOpportunity?: boolean;
+  output?: Record<string, string>;
+}
 export interface SoqlStep extends BaseStep {
   type: "api.soql";
   query: string;
@@ -79,6 +85,7 @@ export type Step =
   | ApiUpdateStep
   | ApiDeleteStep
   | SoqlStep
+  | ConvertLeadStep
   | SetVariableStep
   | BaseStep;
 
@@ -108,6 +115,10 @@ export interface ApiDriver {
   update(object: string, id: string, fields: Record<string, string>): Promise<void>;
   delete(object: string, id: string): Promise<void>;
   soql(query: string): Promise<Array<Record<string, unknown>>>;
+  convertLead?(
+    leadId: string,
+    options: { createOpportunity: boolean },
+  ): Promise<Record<string, unknown>>;
 }
 
 export interface Drivers {
@@ -155,6 +166,8 @@ export interface RunOptions {
   initialVariables?: Record<string, unknown>;
   /** Read a data file's text content (CSV/JSON). Injected so tests stay in memory. */
   readFile?: (path: string) => Promise<string> | string;
+  /** Read a binary data file (.xlsx). Falls back to readFile base64 text. */
+  readBinaryFile?: (path: string) => Promise<Uint8Array> | Uint8Array;
   /** Load a callable test by name/path for test.call steps. */
   loadTest?: (name: string) => Promise<TestCase> | TestCase;
   /** Injectable clock for deterministic tests. */

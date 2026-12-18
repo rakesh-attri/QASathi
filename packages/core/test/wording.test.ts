@@ -70,6 +70,7 @@ describe('stepWording', () => {
       'Set {Status} to Working',
     ],
     [{ type: 'utility.comment', text: 'Convert the lead' }, 'Convert the lead'],
+    [{ type: 'salesforce.convertLead', leadId: '{LeadId}' }, 'Convert Lead {LeadId}'],
   ];
 
   for (const [step, expected] of cases) {

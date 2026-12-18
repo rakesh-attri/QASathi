@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OrgSaathi — Free, open-source Salesforce test automation</title>
+<meta name="description" content="OrgSaathi is a free, open-source Windows desktop app for Salesforce test automation. Metadata-first capture, embedded browser, readable failures, OAuth only.">
+<style>
+:root{--teal:#0f766e;--dark:#0b2e2a;--amber:#b45309;--surface:#f4f7f7;--text:#14201e;--muted:#52635f;--border:#d8e2e0}
+*{box-sizing:border-box}body{margin:0;font-family:Inter,"Segoe UI",system-ui,sans-serif;color:var(--text);background:#fff;line-height:1.6}
+header{background:var(--dark);color:#fff;padding:64px 24px 48px;text-align:center}
+.logo{font-size:28px;font-weight:800;letter-spacing:.2px}.logo span{color:#5eead4}
+h1{font-size:40px;line-height:1.15;margin:18px auto 12px;max-width:760px}
+.sub{color:#c7d8d5;max-width:640px;margin:0 auto 28px;font-size:18px}
+.btn{display:inline-block;background:var(--teal);color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600;margin:4px}
+.btn.alt{background:transparent;border:1px solid #5eead4;color:#5eead4}
+main{max-width:1080px;margin:0 auto;padding:48px 24px}
+h2{font-size:28px;margin:48px 0 16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px}
+.card h3{margin:0 0 8px;color:var(--teal)}
+figure{margin:24px 0}figure img{width:100%;border:1px solid var(--border);border-radius:12px}
+figcaption{color:var(--muted);font-size:14px;margin-top:8px;text-align:center}
+code{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:2px 6px}
+pre{background:var(--dark);color:#e6f2f0;padding:18px;border-radius:12px;overflow:auto}
+.note{background:#fff7ed;border:1px solid #fed7aa;border-radius:12px;padding:16px 20px}
+footer{background:var(--dark);color:#c7d8d5;text-align:center;padding:32px 24px;margin-top:64px}
+footer a{color:#5eead4}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Org<span>Saathi</span></div>
+  <h1>Salesforce test automation, free and open source</h1>
+  <p class="sub">Build tests by right-clicking fields in a live org. Verify with API and SOQL in the same test. Run locally or in CI. No code, no licence fees, no sales calls.</p>
+  <a class="btn" href="https://github.com/rakesh-attri/QASathi">Get OrgSaathi on GitHub</a>
+  <a class="btn alt" href="../docs/user-guide.md">Read the user guide</a>
+</header>
+<main>
+  <figure>
+    <img src="../apps/desktop/screenshots/studio.png" alt="OrgSaathi Studio three-pane workspace">
+    <figcaption>Studio: test tree, step editor, and a plain-English checklist.</figcaption>
+  </figure>
+
+  <h2>Why OrgSaathi</h2>
+  <div class="grid">
+    <div class="card"><h3>Metadata-first</h3><p>Steps store the object and field API name, not fragile selectors, so tests survive layout changes and Salesforce releases.</p></div>
+    <div class="card"><h3>Embedded capture</h3><p>The browser lives inside the app. Right-click a field, get a pre-filled step, press Add &amp; Do. No extension to install.</p></div>
+    <div class="card"><h3>Readable failures</h3><p>Plain-language explanations, screenshots, run video, and HTML reports show exactly what happened and where.</p></div>
+    <div class="card"><h3>OAuth only</h3><p>PKCE sign-in in your system browser. OrgSaathi never asks for your Salesforce password or security token.</p></div>
+    <div class="card"><h3>Test Management built in</h3><p>Plans, suites, cycles, defects, and dashboards inside the app. Nothing to install in your org.</p></div>
+    <div class="card"><h3>AI Authoring, your key</h3><p>Plain-language generation with bring-your-own LLM key, validated against your org metadata. Unknown fields are flagged, never invented.</p></div>
+  </div>
+
+  <h2>See it</h2>
+  <figure>
+    <img src="../apps/desktop/screenshots/capture-proof.png" alt="Step Builder draft step from right-click capture">
+    <figcaption>Step Builder: right-click capture with a metadata-filled draft step.</figcaption>
+  </figure>
+  <figure>
+    <img src="../apps/desktop/screenshots/org-explorer.png" alt="Org Explorer with fetched metadata">
+    <figcaption>Org Explorer: metadata auto-fetches on connect, with search and Refresh.</figcaption>
+  </figure>
+  <figure>
+    <img src="../apps/desktop/screenshots/executions.png" alt="Executions view with live run results">
+    <figcaption>Executions: live progress, readable failures, HTML report export.</figcaption>
+  </figure>
+  <figure>
+    <img src="../apps/desktop/screenshots/test-management.png" alt="Test Management dashboard, cycles, and defects">
+    <figcaption>Test Management: plans, suites, cycles, defects, dashboard.</figcaption>
+  </figure>
+
+  <h2>Install</h2>
+  <p><strong>Windows users:</strong> download <code>OrgSaathi-Setup-&lt;version&gt;.exe</code> from GitHub Releases when published and run it — per-user install, no admin rights. Then create the External Client App in your sandbox or developer org and connect. See the <a href="../docs/getting-started.md">getting started guide</a>.</p>
+  <p><strong>Developers:</strong> build from source with Node.js 20+:</p>
+  <pre>git clone https://github.com/rakesh-attri/QASathi.git
+cd QASathi
+npm install
+npx playwright install chromium
+npm run build &amp;&amp; npm test</pre>
+  <div class="note"><strong>Honest status:</strong> OrgSaathi is a working pre-release build. OAuth sign-in and metadata identification are proven against a real org; final live Lightning capture proof and the signed Windows installer are in progress. Cloud Runner and AI Agent Testing are planned phases.</div>
+
+  <h2>Open source</h2>
+  <p>OrgSaathi is free and open source under the <strong>MIT licence</strong> — Studio, Step Builder, Runner, Test Management, AI Authoring, and CLI included. No trials, no seat counting, no paywalled core. The OrgSaathi name and logo remain project trademarks; forks use their own branding.</p>
+</main>
+<footer>
+  OrgSaathi — your org's companion for Salesforce testing ·
+  <a href="https://github.com/rakesh-attri/QASathi">GitHub</a> ·
+  <a href="../docs/faq.md">FAQ</a> ·
+  <a href="../docs/troubleshooting.md">Troubleshooting</a>
+  <br>"Salesforce" is used only to describe compatibility.
+</footer>
+</body>
+</html>

@@ -6,6 +6,7 @@ import type {
   StepResult,
   TestCase,
 } from "./types.js";
+import { parseXlsx } from "./excel.js";
 
 type Variables = Record<string, unknown>;
 
@@ -140,9 +141,11 @@ export function describeStep(step: Step): string {
     case "api.update": return `Update ${String(s.object ?? "record")} via API`;
     case "api.delete": return `Delete ${String(s.object ?? "record")} via API`;
     case "api.soql": return `Run SOQL query`;
+    case "salesforce.convertLead": return `Convert Lead ${String(s.leadId ?? "")}`.trim();
     case "data.setVariable": return `Set variable ${String(s.variable ?? s.name ?? "")}`;
     case "data.readCsv": return `Read CSV file ${String(s.path ?? "")} into {${String(s.outputVariable ?? "")}}`;
     case "data.readJson": return `Read JSON file ${String(s.path ?? "")} into {${String(s.outputVariable ?? "")}}`;
+    case "data.readExcel": return `Read Excel file ${String(s.path ?? "")}${s.sheet ? ` sheet ${String(s.sheet)}` : ""} into {${String(s.outputVariable ?? "")}}`;
     case "control.if": return `If ${String(s.condition ?? "")}`;
     case "control.forEach": return `For each {${String(s.itemVariable ?? "")}} in ${String(s.items ?? "")}`;
     case "control.while": return `While ${String(s.condition ?? "")}`;
@@ -266,17 +269,37 @@ async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, str
       checkAssertions(s.assert ?? [], records[0], `the first query result (${records.length} record(s) returned)`);
       return applyOutput(records[0] ?? {}, s.output, ctx, "Query result");
     }
+    case "salesforce.convertLead": {
+      if (!ctx.drivers.api.convertLead) {
+        throw new Error("This runner cannot convert Leads: the connected API driver does not support Lead conversion. Connect through the desktop app or CLI, which provide it.");
+      }
+      const result = await ctx.drivers.api.convertLead(String(s.leadId), {
+        createOpportunity: s.createOpportunity !== false,
+      });
+      ctx.lastApiResult = result;
+      return applyOutput(result, s.output, ctx, "Lead conversion");
+    }
     case "data.setVariable": {
       const name = s.variable ?? s.name;
       ctx.variables[name] = s.value ?? "";
       return { [name]: stringify(ctx.variables[name]) };
     }
-    case "data.readCsv": case "data.readJson": {
+    case "data.readCsv": case "data.readJson": case "data.readExcel": {
+      let value: unknown;
+      if (s.type === "data.readExcel") {
+        let bytes: Uint8Array;
+        if (ctx.options.readBinaryFile) bytes = await ctx.options.readBinaryFile(s.path);
+        else if (ctx.options.readFile) bytes = Buffer.from(await ctx.options.readFile(s.path), "base64");
+        else throw new Error(`No file reader is configured, so "${s.path}" cannot be read. Run through the CLI or desktop app, which provide file access.`);
+        try { value = parseXlsx(bytes, s.sheet ? String(s.sheet) : undefined); }
+        catch (e) { throw new Error(`File "${s.path}" could not be read as Excel: ${e instanceof Error ? e.message : String(e)}`); }
+        ctx.variables[s.outputVariable] = value;
+        return { [s.outputVariable]: `${(value as unknown[]).length} row(s)` };
+      }
       if (!ctx.options.readFile) {
         throw new Error(`No file reader is configured, so "${s.path}" cannot be read. Run through the CLI or desktop app, which provide file access.`);
       }
       const content = await ctx.options.readFile(s.path);
-      let value: unknown;
       if (s.type === "data.readCsv") value = parseCsv(content);
       else {
         try { value = JSON.parse(content); }
@@ -473,7 +496,8 @@ const CONTROL_TYPES = new Set([
 ]);
 
 async function runStep(step: Step, path: string, ctx: Context): Promise<StepOutcome> {
-  const label = describeStep(step);
+  let label = describeStep(step);
+  try { label = describeStep(interpolateStep(step, ctx.variables)); } catch { /* keep raw label */ }
   const stepId = step.id ?? path;
   const started = ctx.now();
   const push = (result: StepResult) => {

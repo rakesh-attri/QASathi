@@ -6,7 +6,8 @@
     "@orgsaathi/core": "*",
     "@orgsaathi/runner": "*",
     "@orgsaathi/salesforce": "*",
-    "@orgsaathi/playwright-driver": "*"
+    "@orgsaathi/playwright-driver": "*",
+    "@orgsaathi/test-management": "*"
   },
   "description": "OrgSaathi command line: validate, preview, and run test files for CI.",
   "devDependencies": {
@@ -18,8 +19,8 @@
   "name": "@orgsaathi/cli",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prebuild": "npm run build --workspace=@orgsaathi/core && npm run build --workspace=@orgsaathi/runner && npm run build --workspace=@orgsaathi/salesforce && npm run build --workspace=@orgsaathi/playwright-driver",
-    "pretypecheck": "npm run build --workspace=@orgsaathi/core && npm run build --workspace=@orgsaathi/runner && npm run build --workspace=@orgsaathi/salesforce && npm run build --workspace=@orgsaathi/playwright-driver",
+    "prebuild": "npm run build --workspace=@orgsaathi/core && npm run build --workspace=@orgsaathi/runner && npm run build --workspace=@orgsaathi/salesforce && npm run build --workspace=@orgsaathi/playwright-driver && npm run build --workspace=@orgsaathi/test-management",
+    "pretypecheck": "npm run build --workspace=@orgsaathi/core && npm run build --workspace=@orgsaathi/runner && npm run build --workspace=@orgsaathi/salesforce && npm run build --workspace=@orgsaathi/playwright-driver && npm run build --workspace=@orgsaathi/test-management",
     "test": "npm run build && node --test \"dist/test/*.test.js\"",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

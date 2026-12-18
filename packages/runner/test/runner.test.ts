@@ -214,3 +214,47 @@ test("disabled steps are skipped and CSV export is well-formed", async () => {
   assert.match(lines[1], /"Click the Save, then close button"/);
   assert.match(lines[2], /,skipped,/);
 });
+
+test("convertLead step maps converted ids into variables", async () => {
+  const seen: string[] = [];
+  const drivers = fakeDrivers();
+  drivers.api.convertLead = async (leadId, options) => {
+    seen.push(`${leadId}:${options.createOpportunity}`);
+    return { leadId, accountId: "001AAA", contactId: "003AAA", opportunityId: "006AAA", success: true };
+  };
+  const report = await runTestCase(
+    {
+      formatVersion: 1,
+      name: "Convert",
+      variables: { LeadId: "00QAAA" },
+      steps: [
+        {
+          type: "salesforce.convertLead",
+          leadId: "{LeadId}",
+          output: { accountId: "AccountId", contactId: "ContactId", opportunityId: "OpportunityId" },
+        },
+        { type: "api.soql", query: "SELECT Id FROM Account WHERE Id = '{AccountId}'" },
+      ],
+    },
+    drivers,
+  );
+  assert.equal(report.status, "passed");
+  assert.deepEqual(seen, ["00QAAA:true"]);
+  assert.equal(report.variables.AccountId, "001AAA");
+  assert.equal(report.variables.ContactId, "003AAA");
+  assert.equal(report.variables.OpportunityId, "006AAA");
+  assert.equal(report.results[0].label, "Convert Lead 00QAAA");
+});
+
+test("convertLead fails readably when the driver cannot convert", async () => {
+  const report = await runTestCase(
+    {
+      formatVersion: 1,
+      name: "Convert",
+      steps: [{ type: "salesforce.convertLead", leadId: "00QAAA", createOpportunity: false }],
+    },
+    fakeDrivers(),
+  );
+  assert.equal(report.status, "failed");
+  assert.match(report.results[0].error ?? "", /does not support Lead conversion/);
+});

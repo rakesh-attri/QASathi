@@ -242,3 +242,74 @@ function leadDescribe(): ObjectDescribe {
     ],
   };
 }
+
+test("convertLead uses executeAnonymous then reads converted ids", async () => {
+  const requests: CapturedRequest[] = [];
+  const fetchMock = recordingFetch(requests, (request) => {
+    if (request.url.includes("/tooling/executeAnonymous/")) {
+      return Response.json({ compiled: true, success: true, compileProblem: null, exceptionMessage: null });
+    }
+    return Response.json({
+      totalSize: 1,
+      done: true,
+      records: [{
+        IsConverted: true,
+        ConvertedAccountId: "001000000000001AAA",
+        ConvertedContactId: "003000000000001AAA",
+        ConvertedOpportunityId: "006000000000001AAA",
+      }],
+    });
+  });
+  const client = new SalesforceRestClient({
+    instanceUrl: "https://example.my.salesforce.com",
+    accessToken: "access-123",
+    fetch: fetchMock,
+  });
+  const result = await client.convertLead("00Q000000000001AAA");
+  assert.deepEqual(result, {
+    leadId: "00Q000000000001AAA",
+    accountId: "001000000000001AAA",
+    contactId: "003000000000001AAA",
+    opportunityId: "006000000000001AAA",
+    success: true,
+  });
+  const apex = decodeURIComponent(requests[0].url);
+  assert.match(apex, /Database\.convertLead/);
+  assert.match(apex, /setDoNotCreateOpportunity\(false\)/);
+  assert.match(decodeURIComponent(requests[1].url), /ConvertedAccountId/);
+});
+
+test("convertLead honours createOpportunity=false and rejects bad ids", async () => {
+  const requests: CapturedRequest[] = [];
+  const fetchMock = recordingFetch(requests, (request) =>
+    request.url.includes("executeAnonymous")
+      ? Response.json({ compiled: true, success: true })
+      : Response.json({ totalSize: 1, done: true, records: [{ IsConverted: true, ConvertedAccountId: "001000000000001AAA", ConvertedContactId: "003000000000001AAA", ConvertedOpportunityId: null }] }),
+  );
+  const client = new SalesforceRestClient({
+    instanceUrl: "https://example.my.salesforce.com",
+    accessToken: "access-123",
+    fetch: fetchMock,
+  });
+  const result = await client.convertLead("00Q000000000001AAA", { createOpportunity: false });
+  assert.equal(result.opportunityId, undefined);
+  assert.match(decodeURIComponent(requests[0].url), /setDoNotCreateOpportunity\(true\)/);
+  await assert.rejects(
+    () => client.convertLead("x'; DROP"),
+    (e: unknown) => e instanceof SalesforceRestError && e.errorCode === "INVALID_ID",
+  );
+});
+
+test("convertLead surfaces Apex conversion errors", async () => {
+  const client = new SalesforceRestClient({
+    instanceUrl: "https://example.my.salesforce.com",
+    accessToken: "access-123",
+    fetch: recordingFetch([], () =>
+      Response.json({ compiled: true, success: false, exceptionMessage: "Lead is already converted" }),
+    ),
+  });
+  await assert.rejects(
+    () => client.convertLead("00Q000000000001AAA"),
+    (e: unknown) => e instanceof SalesforceRestError && /already converted/.test(e.message),
+  );
+});

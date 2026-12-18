@@ -32,6 +32,14 @@ export class SalesforceApiDriver implements ApiDriver {
     await this.#client.deleteRecord(object, id);
   }
 
+  async convertLead(
+    leadId: string,
+    options: { createOpportunity: boolean },
+  ): Promise<Record<string, unknown>> {
+    const result = await this.#client.convertLead(leadId, options);
+    return { ...result };
+  }
+
   async soql(query: string): Promise<Array<Record<string, unknown>>> {
     const result = await this.#client.query(query);
     return result.records;

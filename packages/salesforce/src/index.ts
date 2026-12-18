@@ -38,6 +38,8 @@ export {
 } from "./rest.js";
 export type {
   AccessTokenProvider,
+  ConvertLeadOptions,
+  ConvertLeadResult,
   CreateRecordResult,
   QueryResult,
   SalesforceRecordError,

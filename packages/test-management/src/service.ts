@@ -1,4 +1,5 @@
-import { dashboard, type Dashboard } from './dashboard.js';
+import { dashboard, dashboardToCsv, type Dashboard } from './dashboard.js';
+import { isScheduleDue, nextRunAt, validateScheduleInput } from './schedule.js';
 import {
   emptyState,
   type Cycle,
@@ -10,6 +11,8 @@ import {
   type PlanStatus,
   type RunResult,
   type RunStatus,
+  type Schedule,
+  type ScheduleFrequency,
   type Suite,
   type TestManagementState,
   type TestManagementStore,
@@ -150,7 +153,7 @@ export class TestManagementService {
    * Create a cycle and seed one item per test in the plan's suites
    * (deduplicated by testId), all starting as not-run.
    */
-  createCycle(input: { planId: string; name: string; environment?: string }): Cycle {
+  createCycle(input: { planId: string; name: string; environment?: string; scheduleId?: string }): Cycle {
     this.plan(input.planId);
     const at = this.stamp();
     const cycle: Cycle = {
@@ -161,6 +164,7 @@ export class TestManagementService {
       createdAt: at,
       updatedAt: at,
       ...(input.environment ? { environment: input.environment } : {}),
+      ...(input.scheduleId ? { scheduleId: input.scheduleId } : {}),
     };
     if (!cycle.name) throw new Error('A cycle needs a name.');
     this.state.cycles.push(cycle);
@@ -289,6 +293,100 @@ export class TestManagementService {
     defect.status = status;
     defect.updatedAt = this.stamp();
     return defect;
+  }
+
+  /* ---------------- schedules ---------------- */
+
+  createSchedule(input: {
+    planId: string;
+    name: string;
+    frequency: ScheduleFrequency;
+    time: string;
+    weekday?: number;
+    environment?: string;
+    enabled?: boolean;
+  }): Schedule {
+    this.plan(input.planId);
+    validateScheduleInput(input);
+    const at = this.stamp();
+    const schedule: Schedule = {
+      id: this.nextId('schedule'),
+      planId: input.planId,
+      name: input.name.trim(),
+      frequency: input.frequency,
+      time: input.time,
+      enabled: input.enabled ?? true,
+      nextRunAt: nextRunAt(input, this.now()).toISOString(),
+      createdAt: at,
+      updatedAt: at,
+      ...(input.weekday !== undefined ? { weekday: input.weekday } : {}),
+      ...(input.environment ? { environment: input.environment } : {}),
+    };
+    if (!schedule.name) throw new Error('A schedule needs a name.');
+    (this.state.schedules ??= []).push(schedule);
+    return schedule;
+  }
+
+  setScheduleEnabled(scheduleId: string, enabled: boolean): Schedule {
+    const schedule = (this.state.schedules ?? []).find((x) => x.id === scheduleId);
+    if (!schedule) throw new Error(`Schedule not found: ${scheduleId}`);
+    schedule.enabled = enabled;
+    if (enabled) schedule.nextRunAt = nextRunAt(schedule, this.now()).toISOString();
+    schedule.updatedAt = this.stamp();
+    return schedule;
+  }
+
+  /** Enabled schedules whose next run time has arrived. */
+  dueSchedules(at: Date = this.now()): Schedule[] {
+    return (this.state.schedules ?? []).filter((x) => isScheduleDue(x, at));
+  }
+
+  /**
+   * Create a cycle for every due schedule and advance each schedule to
+   * its next occurrence. Returns the cycles created (possibly none),
+   * so a scheduler tick in the app or CLI is one call.
+   */
+  runDueSchedules(at: Date = this.now()): Cycle[] {
+    const created: Cycle[] = [];
+    for (const schedule of this.dueSchedules(at)) {
+      const dateLabel = at.toISOString().slice(0, 10);
+      created.push(this.createCycle({
+        planId: schedule.planId,
+        name: `${schedule.name} ${dateLabel}`,
+        environment: schedule.environment,
+        scheduleId: schedule.id,
+      }));
+      schedule.lastRunAt = at.toISOString();
+      schedule.nextRunAt = nextRunAt(schedule, at).toISOString();
+      schedule.updatedAt = this.stamp();
+    }
+    return created;
+  }
+
+  /**
+   * Auto-link a finished run into a cycle by test id: finds the cycle
+   * item for the test and records the run against it. This is what
+   * the Runner/CLI call after executing a test in a cycle.
+   */
+  recordRunForTest(input: {
+    cycleId: string;
+    testId: string;
+    status: RunStatus;
+    startedAt?: string;
+    durationMs?: number;
+    message?: string;
+  }): RunResult {
+    const item = this.state.items.find(
+      (i) => i.cycleId === input.cycleId && i.testId === input.testId,
+    );
+    if (!item) {
+      throw new Error(`Test ${input.testId} is not part of cycle ${input.cycleId}, so its run cannot be linked.`);
+    }
+    return this.recordRun({ ...input, cycleItemId: item.id });
+  }
+
+  dashboardCsv(planId?: string): string {
+    return dashboardToCsv(this.state, planId);
   }
 
   /* ---------------- queries ---------------- */

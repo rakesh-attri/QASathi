@@ -52,6 +52,16 @@ export interface NavigateStep extends StepBase {
   url?: string;
 }
 
+export interface ConvertLeadStep extends StepBase {
+  type: 'salesforce.convertLead';
+  /** Lead record id; may be a {Variable} reference. */
+  leadId: string;
+  /** Create an Opportunity on conversion. Defaults to true. */
+  createOpportunity?: boolean;
+  /** Map accountId/contactId/opportunityId to variables. */
+  output?: OutputMapping;
+}
+
 export interface ApexStep extends StepBase {
   type: 'salesforce.apex';
   className: string;
@@ -217,6 +227,8 @@ export interface ReadDataFileStep extends StepBase {
   type: 'data.readCsv' | 'data.readExcel' | 'data.readJson';
   path: string;
   outputVariable: string;
+  /** Excel only: sheet name to read; default is the first sheet. */
+  sheet?: string;
 }
 
 export interface DatabaseQueryStep extends StepBase {
@@ -293,6 +305,7 @@ export type Step =
   | ConnectStep
   | NavigateStep
   | ApexStep
+  | ConvertLeadStep
   | ScreenStep
   | SetFieldStep
   | ClickStep
@@ -334,6 +347,7 @@ export const KNOWN_STEP_TYPES: readonly StepType[] = [
   'salesforce.connect',
   'salesforce.navigate',
   'salesforce.apex',
+  'salesforce.convertLead',
   'ui.screen',
   'ui.setField',
   'ui.click',

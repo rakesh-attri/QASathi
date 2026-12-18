@@ -1,0 +1,44 @@
+{
+  "formatVersion": 1,
+  "name": "Create and Convert Lead (E2E)",
+  "connection": "DemoEnv",
+  "steps": [
+    { "id": "s1", "type": "salesforce.connect", "connection": "DemoEnv" },
+    {
+      "id": "s2",
+      "type": "ui.screen",
+      "object": "Lead",
+      "screen": "New",
+      "children": [
+        { "id": "s2-1", "type": "ui.setField", "object": "Lead", "field": "FirstName", "value": "OrgSaathi" },
+        { "id": "s2-2", "type": "ui.setField", "object": "Lead", "field": "LastName", "value": "E2E Proof" },
+        { "id": "s2-3", "type": "ui.setField", "object": "Lead", "field": "Company", "value": "OrgSaathi Test Co" },
+        { "id": "s2-4", "type": "ui.setField", "object": "Lead", "field": "Email", "value": "e2e@example.com" },
+        { "id": "s2-5", "type": "ui.setField", "object": "Lead", "field": "Phone", "value": "9876543210" },
+        { "id": "s2-6", "type": "ui.setField", "object": "Lead", "field": "Title", "value": "QA Engineer" },
+        { "id": "s2-7", "type": "ui.setField", "object": "Lead", "field": "Status", "fieldLabel": "Lead Status", "value": "Working - Contacted" },
+        { "id": "s2-8", "type": "ui.click", "label": "Save" }
+      ]
+    },
+    {
+      "id": "s3",
+      "type": "api.soql",
+      "query": "SELECT Id, Status, IsConverted FROM Lead WHERE LastName = 'E2E Proof' ORDER BY CreatedDate DESC LIMIT 1",
+      "assert": [ { "field": "IsConverted", "equals": false } ],
+      "output": { "Id": "LeadId" }
+    },
+    {
+      "id": "s4",
+      "type": "salesforce.convertLead",
+      "leadId": "{LeadId}",
+      "createOpportunity": true,
+      "output": { "accountId": "AccountId", "contactId": "ContactId", "opportunityId": "OpportunityId" }
+    },
+    {
+      "id": "s5",
+      "type": "api.soql",
+      "query": "SELECT Id, IsConverted, ConvertedAccountId, ConvertedContactId, ConvertedOpportunityId FROM Lead WHERE Id = '{LeadId}'",
+      "assert": [ { "field": "IsConverted", "equals": true } ]
+    }
+  ]
+}

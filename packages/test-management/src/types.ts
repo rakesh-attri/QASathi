@@ -56,6 +56,8 @@ export interface Cycle {
   name: string;
   status: CycleStatus;
   environment?: string;
+  /** Set when a schedule created this cycle. */
+  scheduleId?: string;
   startedAt?: string;
   completedAt?: string;
   createdAt: string;
@@ -98,6 +100,26 @@ export interface RunResult {
   message?: string;
 }
 
+export type ScheduleFrequency = 'daily' | 'weekly';
+
+/** Recurring cycle creation for a plan, e.g. weekly regression. */
+export interface Schedule {
+  id: string;
+  planId: string;
+  name: string;
+  frequency: ScheduleFrequency;
+  /** Local time "HH:MM" (24-hour) the cycle is created. */
+  time: string;
+  /** Weekly only: 0 (Sunday) to 6 (Saturday). */
+  weekday?: number;
+  environment?: string;
+  enabled: boolean;
+  lastRunAt?: string;
+  nextRunAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface TestManagementState {
   version: 1;
   plans: TestPlan[];
@@ -106,10 +128,11 @@ export interface TestManagementState {
   items: CycleItem[];
   defects: Defect[];
   runs: RunResult[];
+  schedules: Schedule[];
 }
 
 export function emptyState(): TestManagementState {
-  return { version: 1, plans: [], suites: [], cycles: [], items: [], defects: [], runs: [] };
+  return { version: 1, plans: [], suites: [], cycles: [], items: [], defects: [], runs: [], schedules: [] };
 }
 
 /** Persistence behind an interface: in-memory, JSON file, or SQLite later. */

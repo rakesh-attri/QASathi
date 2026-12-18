@@ -30,6 +30,20 @@ export interface CreateRecordResult {
   errors: SalesforceRecordError[];
 }
 
+export interface ConvertLeadOptions {
+  /** Create an Opportunity on conversion. Defaults to true. */
+  createOpportunity?: boolean;
+}
+
+export interface ConvertLeadResult {
+  leadId: string;
+  accountId: string;
+  contactId: string;
+  /** Present only when an Opportunity was created. */
+  opportunityId?: string;
+  success: true;
+}
+
 export interface SalesforceRecordError {
   message: string;
   errorCode?: string;
@@ -133,6 +147,74 @@ export class SalesforceRestClient {
       ),
       { method: "DELETE" },
     );
+  }
+
+  /**
+   * Convert a Lead into an Account, Contact, and optionally an
+   * Opportunity. There is no plain REST convert endpoint, so this uses
+   * the documented Tooling API executeAnonymous route with
+   * Database.convertLead, then reads the converted ids back with SOQL
+   * (executeAnonymous does not return debug output).
+   */
+  async convertLead(
+    leadId: string,
+    options: ConvertLeadOptions = {},
+  ): Promise<ConvertLeadResult> {
+    const id = requireName(leadId, "leadId");
+    if (!/^[A-Za-z0-9]{15}([A-Za-z0-9]{3})?$/.test(id)) {
+      throw new SalesforceRestError(
+        `"${id}" is not a valid Lead record id, so the Lead cannot be converted.`,
+        { status: 400, errorCode: "INVALID_ID" },
+      );
+    }
+    const createOpportunity = options.createOpportunity !== false;
+    const apex = [
+      "Database.LeadConvert lc = new Database.LeadConvert();",
+      `lc.setLeadId('${id}');`,
+      "lc.setConvertedStatus([SELECT MasterLabel FROM LeadStatus WHERE IsConverted = true LIMIT 1].MasterLabel);",
+      `lc.setDoNotCreateOpportunity(${createOpportunity ? "false" : "true"});`,
+      "Database.LeadConvertResult r = Database.convertLead(lc);",
+      "if (!r.isSuccess()) { throw new DmlException(r.getErrors()[0].getMessage()); }",
+    ].join(" ");
+    const url = this.#dataUrl("/tooling/executeAnonymous/");
+    url.searchParams.set("anonymousBody", apex);
+    const exec = await this.#request<{
+      compiled?: boolean;
+      success?: boolean;
+      compileProblem?: string | null;
+      exceptionMessage?: string | null;
+    }>(url, { method: "GET" });
+    if (exec?.compiled === false || exec?.success === false) {
+      throw new SalesforceRestError(
+        `Lead conversion failed: ${exec.exceptionMessage ?? exec.compileProblem ?? "Salesforce reported an error converting the Lead."}`,
+        { status: 400, errorCode: "LEAD_CONVERT_FAILED" },
+      );
+    }
+    const query = await this.query<{
+      IsConverted: boolean;
+      ConvertedAccountId: string | null;
+      ConvertedContactId: string | null;
+      ConvertedOpportunityId: string | null;
+    }>(
+      "SELECT IsConverted, ConvertedAccountId, ConvertedContactId, ConvertedOpportunityId " +
+        `FROM Lead WHERE Id = '${id}'`,
+    );
+    const record = query.records[0];
+    if (!record?.IsConverted || !record.ConvertedAccountId || !record.ConvertedContactId) {
+      throw new SalesforceRestError(
+        "Lead conversion ran but the Lead does not show as converted with an Account and Contact. Check the Lead in the org.",
+        { status: 400, errorCode: "LEAD_CONVERT_UNVERIFIED" },
+      );
+    }
+    return {
+      leadId: id,
+      accountId: record.ConvertedAccountId,
+      contactId: record.ConvertedContactId,
+      ...(record.ConvertedOpportunityId
+        ? { opportunityId: record.ConvertedOpportunityId }
+        : {}),
+      success: true,
+    };
   }
 
   async describeGlobal(): Promise<GlobalDescribe> {

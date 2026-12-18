@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { runCli, runCliAsync } from '../src/cli.js';
+import { parseRunFlags, runCli, runCliAsync } from '../src/cli.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -138,4 +138,88 @@ test('CLI run executes against a local fixture, data-driven, with HTML report', 
   const html = readFileSync(reportFile, 'utf8');
   assert.match(html, /OrgSaathi run report/);
   assert.match(html, /iteration 1/);
+});
+
+test('parseRunFlags reads --video and the other run flags', () => {
+  assert.deepEqual(
+    parseRunFlags(['--data', 'rows.csv', '--report', 'r.html', '--url', 'https://x', '--screenshots', 'shots', '--video', 'videos']),
+    { data: 'rows.csv', report: 'r.html', url: 'https://x', screenshots: 'shots', videoDir: 'videos' },
+  );
+  assert.equal(parseRunFlags([]).videoDir, undefined);
+  assert.equal(parseRunFlags(['--video']).videoDir, undefined);
+});
+
+test('cycle due, cycle run auto-links results, dashboard export', async () => {
+  const { TestManagementService } = await import('@orgsaathi/test-management');
+  const { JsonFileStore } = await import('@orgsaathi/test-management/node');
+  const stateFile = join(dir, 'tm.json');
+  writeTestFile('smoke.testcase.json', {
+    formatVersion: 1, name: 'Smoke',
+    steps: [{ type: 'utility.log', message: 'hello' }],
+  });
+  const svc = await TestManagementService.open(new JsonFileStore(stateFile));
+  const plan = svc.createPlan({ name: 'Regression' });
+  svc.createSuite({
+    planId: plan.id, name: 'Core',
+    tests: [{ testId: 'smoke', name: 'Smoke', path: 'smoke.testcase.json' }],
+  });
+  const schedule = svc.createSchedule({
+    planId: plan.id, name: 'Nightly', frequency: 'daily', time: '09:00',
+  });
+  schedule.nextRunAt = new Date(Date.now() - 60_000).toISOString(); // make it due
+  await svc.persist();
+
+  const due = await runCliAsync(['cycle', 'due', '--state', stateFile], {});
+  assert.equal(due.exitCode, 0, due.stderr.join('\n'));
+  assert.match(due.stdout.join('\n'), /Created cycle "Nightly /);
+
+  const after = await TestManagementService.open(new JsonFileStore(stateFile));
+  const cycle = after.state.cycles[0];
+  assert.equal(after.itemsForCycle(cycle.id).length, 1);
+
+  const run = await runCliAsync(
+    ['cycle', 'run', '--state', stateFile, '--cycle', cycle.id, '--project', dir], {},
+  );
+  assert.equal(run.exitCode, 0, run.stdout.join('\n') + run.stderr.join('\n'));
+  assert.match(run.stdout.join('\n'), /PASSED Smoke/);
+  assert.match(run.stdout.join('\n'), /1\/1 executed, 1 passed/);
+
+  const final = await TestManagementService.open(new JsonFileStore(stateFile));
+  assert.equal(final.itemsForCycle(cycle.id)[0].status, 'passed');
+  assert.equal(final.state.runs.length, 1);
+
+  const csvFile = join(dir, 'dashboard.csv');
+  const exported = await runCliAsync(
+    ['dashboard', 'export', '--state', stateFile, '--out', csvFile], {},
+  );
+  assert.equal(exported.exitCode, 0);
+  assert.match(readFileSync(csvFile, 'utf8'), /Summary,Pass rate,100%/);
+});
+
+test('CLI --data accepts .xlsx rows', async (t) => {
+  if (!process.env.ORGSAATHI_CHROMIUM_PATH && !existsSync('/tmp/chromium')) {
+    t.skip('No Chromium available (set ORGSAATHI_CHROMIUM_PATH)');
+    return;
+  }
+  process.env.ORGSAATHI_CHROMIUM_PATH ??= '/tmp/chromium';
+  const page = writeTestFile('lead-xlsx.html', fixtureHtml);
+  const data = join(dir, 'rows.xlsx');
+  const { copyFileSync } = await import('node:fs');
+  copyFileSync(new URL('../../../../packages/runner/test/fixtures/leads.xlsx', import.meta.url), data);
+  const file = writeTestFile('ui-xlsx.testcase.json', {
+    formatVersion: 1, name: 'UI Lead Excel',
+    steps: [
+      { type: 'ui.screen', object: 'Lead', screen: 'New', children: [
+        { type: 'ui.setField', object: 'Lead', field: 'LastName', fieldLabel: 'Last Name', value: '{LastName}' },
+        { type: 'ui.setField', object: 'Lead', field: 'Company', value: '{Company}' },
+        { type: 'ui.click', label: 'Save' },
+        { type: 'assert.message', expectedMessage: 'Lead created' },
+      ] },
+    ],
+  });
+  const result = await runCliAsync(
+    ['run', file, '--data', data, '--url', pathToFileURL(page).href], {},
+  );
+  assert.equal(result.exitCode, 0, result.stdout.join('\n') + result.stderr.join('\n'));
+  assert.match(result.stdout.join('\n'), /Iteration 2\/2: UI Lead Excel: passed/);
 });

@@ -32,5 +32,9 @@ export function parseState(raw: unknown): TestManagementState {
       throw new Error(`Test Management data is missing its ${key} list.`);
     }
   }
-  return candidate as TestManagementState;
+  // Schedules arrived after v1 shipped; older files load with none.
+  if (candidate.schedules !== undefined && !Array.isArray(candidate.schedules)) {
+    throw new Error('Test Management data has an invalid schedules list.');
+  }
+  return { ...candidate, schedules: candidate.schedules ?? [] } as TestManagementState;
 }

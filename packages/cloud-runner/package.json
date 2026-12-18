@@ -1,0 +1,32 @@
+{
+  "name": "@orgsaathi/cloud-runner",
+  "version": "0.1.0",
+  "description": "OrgSaathi Cloud Runner: parallel test execution engine with job queue, worker pool, retries, and aggregated reporting",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "scripts": {
+    "prebuild": "npm run build --workspace=@orgsaathi/runner --workspace=@orgsaathi/salesforce --workspace=@orgsaathi/playwright-driver",
+    "build": "tsc -p tsconfig.json",
+    "pretypecheck": "npm run build --workspace=@orgsaathi/runner --workspace=@orgsaathi/salesforce --workspace=@orgsaathi/playwright-driver",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "pretest": "npm run build --workspace=@orgsaathi/runner --workspace=@orgsaathi/salesforce --workspace=@orgsaathi/playwright-driver",
+    "test": "npm run build && node --test \"dist/test/*.test.js\""
+  },
+  "dependencies": {
+    "@orgsaathi/runner": "*",
+    "@orgsaathi/playwright-driver": "*",
+    "@orgsaathi/salesforce": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "5.9.3"
+  }
+}

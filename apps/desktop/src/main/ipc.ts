@@ -5,6 +5,7 @@ import type { TestCase } from '@orgsaathi/core';
 import { ProjectService } from './services/project-service';
 import { registerTestManagementIpc } from './test-management-ipc';
 import { registerRunnerIpc } from './runner-ipc';
+import { registerStudioIpc } from './studio-ipc';
 import { demoMetadataObjects } from './services/demo-metadata';
 import { MetadataService, type MetadataStorage } from './services/metadata-service';
 import {
@@ -153,9 +154,20 @@ export function registerServiceIpc(): void {
     metadata.autoFetch();
   }
 
-  ipcMain.handle('salesforce:connect', (_event, options: ConnectOptions) =>
+  const studio = registerStudioIpc({
+    salesforce,
+    onPersonaActivated: () => metadata.autoFetch(),
+  });
+
+  ipcMain.handle(
+    'salesforce:connect',
+    (_event, options: ConnectOptions & { name?: string }) =>
     toResult(async () => {
       const status = await salesforce.connect(options);
+      const connection = salesforce.currentConnection();
+      if (connection) {
+        studio.personas.upsert(options.name?.trim() || 'Salesforce Org', connection);
+      }
       // Metadata is the heart of capture: fetch it right after login,
       // in the background, with progress streamed to the renderer.
       metadata.autoFetch();

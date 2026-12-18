@@ -102,3 +102,49 @@ export function dashboard(state: TestManagementState, planId?: string): Dashboar
     cycles: cycles.map((c) => cycleProgress(state, c.id)),
   };
 }
+
+function csvCell(value: string | number): string {
+  const text = String(value);
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function csvRow(cells: Array<string | number>): string {
+  return cells.map(csvCell).join(',');
+}
+
+/**
+ * Dashboard as CSV: a summary section, one row per cycle, and defect
+ * counts by severity and status. Percentages are whole numbers.
+ */
+export function dashboardToCsv(state: TestManagementState, planId?: string): string {
+  const d = dashboard(state, planId);
+  const pct = (v: number) => `${Math.round(v * 100)}%`;
+  const lines: string[] = [
+    'Section,Metric,Value',
+    csvRow(['Summary', 'Plans', d.planCount]),
+    csvRow(['Summary', 'Active plans', d.activePlanCount]),
+    csvRow(['Summary', 'Cycles', d.cycleCount]),
+    csvRow(['Summary', 'Total items', d.totalItems]),
+    csvRow(['Summary', 'Executed', d.executedItems]),
+    csvRow(['Summary', 'Passed', d.passedItems]),
+    csvRow(['Summary', 'Failed', d.failedItems]),
+    csvRow(['Summary', 'Blocked', d.blockedItems]),
+    csvRow(['Summary', 'Skipped', d.skippedItems]),
+    csvRow(['Summary', 'Not run', d.notRunItems]),
+    csvRow(['Summary', 'Pass rate', pct(d.passRate)]),
+    csvRow(['Summary', 'Open defects', d.openDefects]),
+    '',
+    'Cycle,Total,Executed,Passed,Failed,Blocked,Skipped,Not run,Progress,Pass rate',
+    ...d.cycles.map((c) => csvRow([
+      c.name, c.total, c.executed, c.passed, c.failed, c.blocked, c.skipped,
+      c.notRun, pct(c.progress), pct(c.passRate),
+    ])),
+    '',
+    'Defects by severity,Count',
+    ...Object.entries(d.defectsBySeverity).map(([k, v]) => csvRow([k, v])),
+    '',
+    'Defects by status,Count',
+    ...Object.entries(d.defectsByStatus).map(([k, v]) => csvRow([k, v])),
+  ];
+  return `${lines.join('\n')}\n`;
+}

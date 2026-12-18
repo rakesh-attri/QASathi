@@ -10,6 +10,7 @@ import { SalesforceRestClient } from "@orgsaathi/salesforce";
 import {
   PlaywrightUiDriver,
   SalesforceApiDriver,
+  describeVideoError,
   defaultScreenUrl,
   humanizeFieldName,
   labelCandidates,
@@ -48,8 +49,13 @@ test("SalesforceApiDriver maps runner calls to the REST client", async () => {
   const fetchMock = async (url: string | URL, init?: RequestInit) => {
     const u = String(url);
     calls.push({ url: u, method: init?.method ?? "GET" });
+    if (u.includes("executeAnonymous")) {
+      return Response.json({ compiled: true, success: true });
+    }
     if (u.includes("/query")) {
-      return Response.json({ totalSize: 1, done: true, records: [{ Id: "00Q1", Status: "New" }] });
+      return u.includes("ConvertedAccountId")
+        ? Response.json({ totalSize: 1, done: true, records: [{ IsConverted: true, ConvertedAccountId: "001000000000001AAA", ConvertedContactId: "003000000000001AAA", ConvertedOpportunityId: "006000000000001AAA" }] })
+        : Response.json({ totalSize: 1, done: true, records: [{ Id: "00Q1", Status: "New" }] });
     }
     if (init?.method === "POST") return Response.json({ id: "00Q1", success: true, errors: [] });
     return new Response(null, { status: 204 });
@@ -66,7 +72,11 @@ test("SalesforceApiDriver maps runner calls to the REST client", async () => {
   const rows = await api.soql("SELECT Id, Status FROM Lead WHERE Id = '00Q1'");
   assert.equal(rows[0].Status, "New");
   await api.delete("Lead", "00Q1");
-  assert.deepEqual(calls.map((c) => c.method), ["POST", "PATCH", "GET", "DELETE"]);
+  const converted = await api.convertLead("00Q000000000001AAA", { createOpportunity: true });
+  assert.equal(converted.accountId, "001000000000001AAA");
+  assert.equal(converted.contactId, "003000000000001AAA");
+  assert.equal(converted.opportunityId, "006000000000001AAA");
+  assert.deepEqual(calls.map((c) => c.method), ["POST", "PATCH", "GET", "DELETE", "GET", "GET"]);
 });
 
 const fixtureUrl = pathToFileURL(
@@ -191,4 +201,46 @@ test("failure produces a screenshot through the runner", async (t) => {
   assert.equal(report.status, "failed");
   const failed = report.results.find((r) => r.status === "failed");
   assert.ok(failed?.screenshot && existsSync(failed.screenshot));
+});
+
+test("video options plumbing and ffmpeg warning text", () => {
+  const plain = new PlaywrightUiDriver({});
+  assert.equal(plain.recordingVideo, false);
+  assert.equal(plain.videoPath, undefined);
+  assert.equal(plain.videoWarning, undefined);
+  const recording = new PlaywrightUiDriver({ recordVideoDir: "/tmp/orgsaathi-video" });
+  assert.equal(recording.recordingVideo, true);
+  assert.equal(recording.videoPath, undefined);
+  assert.match(
+    describeVideoError(new Error("Executable doesn't exist at .../ffmpeg-linux")),
+    /npx playwright install ffmpeg/,
+  );
+  assert.match(describeVideoError(new Error("disk full")), /not recorded \(disk full\)/);
+});
+
+test("recorded run produces a video file, or warns without crashing", async (t) => {
+  if (launchError) return t.skip(`browser unavailable: ${launchError.message.split("\n")[0]}`);
+  const videoDir = await mkdtemp(join(tmpdir(), "orgsaathi-video-"));
+  const warnings: string[] = [];
+  const videoDriver = new PlaywrightUiDriver({
+    screenUrlTemplate: () => fixtureUrl,
+    screenshotDir,
+    recordVideoDir: videoDir,
+    onWarning: (m) => warnings.push(m),
+    timeoutMs: 10000,
+  });
+  await videoDriver.launch();
+  await videoDriver.navigateScreen(
+    { id: "v1", type: "ui.screen", object: "Lead", screen: "New", children: [] },
+    {},
+  );
+  await videoDriver.close();
+  if (videoDriver.videoWarning) {
+    // Graceful path: warning surfaced, run itself worked.
+    assert.deepEqual(warnings, [videoDriver.videoWarning]);
+    assert.equal(videoDriver.videoPath, undefined);
+  } else {
+    assert.ok(videoDriver.videoPath, "videoPath set after close");
+    assert.ok(existsSync(videoDriver.videoPath!), `video exists at ${videoDriver.videoPath}`);
+  }
 });

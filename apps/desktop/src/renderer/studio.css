@@ -1,0 +1,45 @@
+/* Studio completion (P1): tree actions, settings, profiles, personas, density. */
+
+.tree-actions { display: flex; gap: 2px; margin-left: auto; }
+.tree-row-wrap { display: flex; align-items: center; }
+.tree-row-wrap .tree-row { flex: 1; min-width: 0; }
+.tree-action {
+  opacity: 0; padding: 3px; border-radius: 4px; color: var(--muted);
+  display: inline-grid; place-items: center;
+}
+.tree-row-wrap:hover .tree-action, .tree-row-wrap:focus-within .tree-action { opacity: 1; }
+.tree-action:hover { background: var(--selected); color: var(--primary-dark); }
+.tree-invalid { color: var(--danger); font-size: 11px; font-weight: 700; }
+.tree-toolbar { display: flex; gap: 6px; padding: 8px 10px 0; flex-wrap: wrap; }
+.tree-toolbar .btn { padding: 5px 9px; font-size: 12px; }
+.tree-root-note { padding: 6px 12px; font-size: 11px; color: var(--muted); word-break: break-all; }
+
+.settings-view .editor-card { margin-bottom: 16px; }
+.settings-view h2 { margin: 0 0 12px; font-size: 15px; }
+.settings-view .check-row { display: flex; gap: 8px; align-items: center; padding: 5px 0; }
+.profile-editor { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 14px; }
+.profile-editor textarea {
+  font: inherit; padding: 8px 10px; border: 1px solid var(--border-input);
+  border-radius: var(--radius-md); resize: vertical; width: 100%;
+}
+.profile-foot { padding: 12px 0 0; }
+
+.header-profile {
+  display: inline-flex; align-items: center; gap: 7px; padding: 3px 6px 3px 10px;
+  background: var(--selected); color: var(--primary-dark); border-radius: 999px;
+  font-size: 12px; font-weight: 600;
+}
+.header-profile select {
+  border: none; background: transparent; font: inherit; color: inherit; font-weight: 700;
+}
+
+.persona-actions { display: inline-flex; gap: 4px; margin-left: 8px; }
+.persona-actions .btn { padding: 4px 9px; font-size: 12px; }
+
+.app.density-compact { font-size: 13px; }
+.app.density-compact .step-row { padding-top: 4px; padding-bottom: 4px; }
+.app.density-compact .tree-row { padding-top: 3px; padding-bottom: 3px; }
+.app.density-compact .btn { padding: 6px 11px; }
+.builder .connection-row { flex-wrap: wrap; row-gap: 6px; }
+.builder .connection-name { white-space: nowrap; }
+.builder .connection-env { word-break: break-all; }

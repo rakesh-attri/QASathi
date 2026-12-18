@@ -139,6 +139,27 @@ export default function ExecutionsView(props: ExecutionsViewProps) {
                   </button>
                 </div>
                 <StepResultRows results={selected.results} />
+                {selected.videoFileUrl || selected.videoPath ? (
+                  <div className="exec-video">
+                    <h3>Run video</h3>
+                    <video
+                      controls
+                      preload="metadata"
+                      style={{ maxWidth: '100%' }}
+                      src={selected.videoFileUrl}
+                    />
+                    <p className="hint">
+                      Saved at {selected.videoPath}.{' '}
+                      {selected.videoFileUrl && (
+                        <a href={selected.videoFileUrl} target="_blank" rel="noreferrer">
+                          Open video file
+                        </a>
+                      )}
+                    </p>
+                  </div>
+                ) : selected.videoWarning ? (
+                  <p className="hint">{selected.videoWarning}</p>
+                ) : null}
               </div>
             )}
           </div>

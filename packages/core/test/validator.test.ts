@@ -128,3 +128,32 @@ describe('validateTestCase', () => {
     assert.ok(result.errors.some((e) => e.startsWith('steps[0].children:')));
   });
 });
+
+describe('salesforce.convertLead validation', () => {
+  test('accepts leadId variable, createOpportunity and output mapping', () => {
+    const result = validateTestCase({
+      formatVersion: 1,
+      name: 'Convert',
+      steps: [
+        {
+          type: 'salesforce.convertLead',
+          leadId: '{LeadId}',
+          createOpportunity: false,
+          output: { accountId: 'AccountId', contactId: 'ContactId', opportunityId: 'OpportunityId' },
+        },
+      ],
+    });
+    assert.equal(result.valid, true, result.errors.join('\n'));
+  });
+
+  test('requires leadId and a boolean createOpportunity', () => {
+    const result = validateTestCase({
+      formatVersion: 1,
+      name: 'Convert',
+      steps: [{ type: 'salesforce.convertLead', createOpportunity: 'yes' }],
+    });
+    assert.equal(result.valid, false);
+    assert.ok(result.errors.some((e) => e.startsWith('steps[0].leadId:')));
+    assert.ok(result.errors.some((e) => e.startsWith('steps[0].createOpportunity:')));
+  });
+});

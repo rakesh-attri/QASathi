@@ -27,6 +27,7 @@ const SECRET_KEYS = new Set([
 const REQUIRED_STRINGS: Partial<Record<StepType, string[]>> = {
   'salesforce.connect': ['connection'],
   'salesforce.apex': ['className'],
+  'salesforce.convertLead': ['leadId'],
   'ui.screen': ['object', 'screen'],
   'ui.setField': ['object', 'field'],
   'ui.click': ['label'],
@@ -199,6 +200,13 @@ function checkStep(
     if (!isRecord(step.fields) || Object.keys(step.fields).length === 0) {
       errors.push(`${path}.fields: is required for ${stepType} and must name at least one field.`);
     }
+  }
+  if (
+    stepType === 'salesforce.convertLead' &&
+    step.createOpportunity !== undefined &&
+    typeof step.createOpportunity !== 'boolean'
+  ) {
+    errors.push(`${path}.createOpportunity: must be true or false when present.`);
   }
   if (stepType === 'assert.count' && typeof step.equals !== 'number') {
     errors.push(`${path}.equals: is required for assert.count and must be a number.`);

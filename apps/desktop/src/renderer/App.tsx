@@ -20,17 +20,17 @@ import {
   initialConnections,
   initialSteps,
   testCase,
-  testTree,
   toOrgMetadata,
   toUiSteps,
   validation,
   type Connection,
-  type TreeNode,
   type UiStep,
 } from './data';
 import TestManagementView from './TestManagementView';
 import ExecutionsView from './ExecutionsView';
 import AiAssistantPanel from './AiAssistantPanel';
+import SettingsView from './SettingsView';
+import './studio.css';
 
 /* ---------- small inline icons (original, stroke style) ---------- */
 const I = {
@@ -89,30 +89,49 @@ function kindOf(step: UiStep): string {
   return 'action';
 }
 
-function TreeRows({ nodes, depth, selected, onSelect }: {
-  nodes: TreeNode[]; depth: number; selected: string; onSelect: (id: string) => void;
+function TreeRows({ nodes, depth, selected, onSelect, onAction }: {
+  nodes: ProjectTreeNode[]; depth: number; selected: string;
+  onSelect: (node: ProjectTreeNode) => void;
+  onAction: (action: 'rename' | 'duplicate' | 'delete' | 'new-test' | 'new-folder', node: ProjectTreeNode) => void;
 }) {
-  const [open, setOpen] = useState<Record<string, boolean>>({ sales: true, service: true, api: true });
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const isOpen = (node: ProjectTreeNode) => open[node.path] !== false;
   return (
     <>
       {nodes.map((n) => (
-        <div key={n.id}>
-          <button
-            className={`tree-row ${selected === n.id ? 'selected' : ''}`}
-            style={{ paddingLeft: 10 + depth * 16 }}
-            onClick={() => (n.kind === 'folder' ? setOpen((o) => ({ ...o, [n.id]: !o[n.id] })) : onSelect(n.id))}
-          >
-            {n.kind === 'folder' ? (
-              <span className={`chev ${open[n.id] ? 'open' : ''}`}><Icon d={I.chevron} size={13} /></span>
-            ) : (
-              <span className="tree-flask"><Icon d={I.flask} size={14} /></span>
-            )}
-            {n.kind === 'folder' && <span className="tree-folder"><Icon d={I.folder} size={15} /></span>}
-            <span className="tree-label">{n.label}</span>
-            {n.badge && <span className="tree-badge">{n.badge}</span>}
-          </button>
-          {n.children && open[n.id] && (
-            <TreeRows nodes={n.children} depth={depth + 1} selected={selected} onSelect={onSelect} />
+        <div key={n.path}>
+          <div className="tree-row-wrap">
+            <button
+              className={`tree-row ${selected === n.path ? 'selected' : ''}`}
+              style={{ paddingLeft: 10 + depth * 16 }}
+              onClick={() => (n.kind === 'folder' ? setOpen((o) => ({ ...o, [n.path]: !isOpen(n) })) : onSelect(n))}
+            >
+              {n.kind === 'folder' ? (
+                <span className={`chev ${isOpen(n) ? 'open' : ''}`}><Icon d={I.chevron} size={13} /></span>
+              ) : (
+                <span className="tree-flask"><Icon d={I.flask} size={14} /></span>
+              )}
+              {n.kind === 'folder' && <span className="tree-folder"><Icon d={I.folder} size={15} /></span>}
+              <span className="tree-label">{n.label}</span>
+              {n.invalid && <span className="tree-invalid" title="This file has validation problems">!</span>}
+              {n.badge && <span className="tree-badge">{n.badge}</span>}
+            </button>
+            <span className="tree-actions">
+              {n.kind === 'folder' && (
+                <>
+                  <button className="tree-action" title="New test in folder" aria-label={`New test in ${n.label}`} onClick={() => onAction('new-test', n)}><Icon d={I.plus} size={12} /></button>
+                  <button className="tree-action" title="New folder" aria-label={`New folder in ${n.label}`} onClick={() => onAction('new-folder', n)}><Icon d={I.folder} size={12} /></button>
+                </>
+              )}
+              <button className="tree-action" title="Rename" aria-label={`Rename ${n.label}`} onClick={() => onAction('rename', n)}><Icon d={I.pencil} size={12} /></button>
+              {n.kind === 'test' && (
+                <button className="tree-action" title="Duplicate" aria-label={`Duplicate ${n.label}`} onClick={() => onAction('duplicate', n)}><Icon d={I.copy} size={12} /></button>
+              )}
+              <button className="tree-action" title="Delete" aria-label={`Delete ${n.label}`} onClick={() => onAction('delete', n)}><Icon d={I.trash} size={12} /></button>
+            </span>
+          </div>
+          {n.children && isOpen(n) && (
+            <TreeRows nodes={n.children} depth={depth + 1} selected={selected} onSelect={onSelect} onAction={onAction} />
           )}
         </div>
       ))}
@@ -319,14 +338,21 @@ function PalettePanel({ onClose, onPick }: {
   );
 }
 
-function ConnectionsPanel({ connections, onClose, onAdd }: {
+function ConnectionsPanel({ connections, personas, defaultName, defaultEnvironment, onClose, onAdd, onActivatePersona, onRemovePersona }: {
   connections: Connection[];
+  personas: PersonaSummary[];
+  defaultName: string;
+  defaultEnvironment: 'production' | 'sandbox';
   onClose: () => void;
   onAdd: (connection: Connection) => void;
+  onActivatePersona: (id: string) => Promise<string>;
+  onRemovePersona: (id: string) => void;
 }) {
-  const [name, setName] = useState('');
+  const [name, setName] = useState(defaultName);
   const [clientId, setClientId] = useState('');
-  const [environment, setEnvironment] = useState<'Production' | 'Sandbox'>('Sandbox');
+  const [environment, setEnvironment] = useState<'Production' | 'Sandbox'>(
+    defaultEnvironment === 'production' ? 'Production' : 'Sandbox',
+  );
   const [notice, setNotice] = useState('');
   const [connecting, setConnecting] = useState(false);
   const [status, setStatus] = useState<SalesforceConnectionStatus | null>(null);
@@ -359,6 +385,7 @@ function ConnectionsPanel({ connections, onClose, onAdd }: {
     setNotice('Opening the Salesforce login page in your browser…');
     try {
       const result = await window.orgsaathi.salesforceConnect({
+        name: trimmed,
         clientId: clientId.trim(),
         environment: environment === 'Production' ? 'production' : 'sandbox',
       });
@@ -406,6 +433,26 @@ function ConnectionsPanel({ connections, onClose, onAdd }: {
           <button className="icon-btn" onClick={onClose} aria-label="Close connections"><Icon d={I.x} size={16} /></button>
         </div>
         <div className="builder-body">
+          <section className="card">
+            <h3>Personas</h3>
+            <p className="hint">Each persona is a saved sign-in. Switching makes that org and user active for capture, metadata and runs.</p>
+            {personas.length === 0 && <p className="hint">No personas yet. Connect an org below and it is saved here.</p>}
+            {personas.map((persona) => (
+              <div key={persona.id} className="connection-row">
+                <span className={`dot ${persona.active ? '' : 'dot-off'}`} />
+                <span className="connection-name">{persona.name}</span>
+                <span className="connection-env">{persona.instanceUrl ?? persona.environment}</span>
+                <span className="connection-status">{persona.active ? 'Active' : persona.tokenStored === 'none' ? 'Not signed in' : 'Saved'}</span>
+                <span className="persona-actions">
+                  {!persona.active && (
+                    <button className="btn secondary" onClick={() => void onActivatePersona(persona.id).then(setNotice)}>Switch</button>
+                  )}
+                  <button className="btn ghost" onClick={() => onRemovePersona(persona.id)}>Remove</button>
+                </span>
+              </div>
+            ))}
+          </section>
+
           <section className="card">
             <h3>Saved connections</h3>
             {connections.map((connection) => (
@@ -633,7 +680,7 @@ function OrgExplorer({ metadata, status, onRefresh, onAddApiCreate }: {
 export default function App() {
   const query = new URLSearchParams(window.location.search);
   const [rail, setRail] = useState(() =>
-    query.get('plans') === '1' ? 'plans' : query.get('explorer') === '1' ? 'explorer' : query.get('executions') === '1' ? 'executions' : 'tests',
+    query.get('plans') === '1' ? 'plans' : query.get('explorer') === '1' ? 'explorer' : query.get('executions') === '1' ? 'executions' : query.get('settings') === '1' ? 'settings' : 'tests',
   );
   const [testId, setTestId] = useState('lead-convert');
   const [steps, setSteps] = useState<UiStep[]>(initialSteps);
@@ -661,6 +708,19 @@ export default function App() {
   const [pausedRun, setPausedRun] = useState<{ reason: 'error' | 'breakpoint'; result: RunStepResult } | null>(null);
   const [pauseOnError, setPauseOnError] = useState(true);
   const [runNotice, setRunNotice] = useState('');
+  const [settings, setSettings] = useState<AppSettings>({
+    density: 'comfortable',
+    defaultEnvironment: 'sandbox',
+    defaultConnectionName: 'DemoEnv',
+    runner: { pauseOnError: true, screenshotOnFailure: true, recordVideo: true },
+  });
+  const [profiles, setProfiles] = useState<EnvironmentProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
+  const [personas, setPersonas] = useState<PersonaSummary[]>([]);
+  const [projectTree, setProjectTree] = useState<ProjectTreeNode[]>([]);
+  const [projectRoot, setProjectRoot] = useState('');
+  const [selectedTreePath, setSelectedTreePath] = useState('');
+  const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null;
 
   useEffect(() => {
     if (!window.orgsaathi) return;
@@ -682,6 +742,120 @@ export default function App() {
       offProgress();
     };
   }, []);
+
+  useEffect(() => {
+    if (!window.orgsaathi) return;
+    void (async () => {
+      const [settingsResult, profilesResult, personasResult, treeResult] = await Promise.all([
+        window.orgsaathi!.settingsGet(),
+        window.orgsaathi!.profilesList(),
+        window.orgsaathi!.personasList(),
+        window.orgsaathi!.treeList(),
+      ]);
+      if (settingsResult.ok) {
+        setSettings(settingsResult.value);
+        setPauseOnError(settingsResult.value.runner.pauseOnError);
+      }
+      if (profilesResult.ok) {
+        setProfiles(profilesResult.value.profiles);
+        setActiveProfileId(profilesResult.value.activeId);
+      }
+      if (personasResult.ok) setPersonas(personasResult.value);
+      if (treeResult.ok) {
+        setProjectTree(treeResult.value.nodes);
+        setProjectRoot(treeResult.value.root);
+      }
+    })();
+  }, []);
+
+  const applyProfiles = (result: IpcResult<ProfilesState>) => {
+    if (result.ok) {
+      setProfiles(result.value.profiles);
+      setActiveProfileId(result.value.activeId);
+    } else setProjectNotice(result.error);
+  };
+
+  const updateSettings = (patch: Partial<AppSettings>) => {
+    setSettings((cur) => ({ ...cur, ...patch, runner: { ...cur.runner, ...(patch.runner ?? {}) } }));
+    if (patch.runner?.pauseOnError !== undefined) setPauseOnError(patch.runner.pauseOnError);
+    void window.orgsaathi?.settingsUpdate(patch).then((result) => {
+      if (result.ok) setSettings(result.value);
+    });
+  };
+
+  const activatePersona = async (id: string): Promise<string> => {
+    if (!window.orgsaathi) return 'Switching personas runs in the desktop app.';
+    const result = await window.orgsaathi.personasActivate(id);
+    if (!result.ok) return result.error;
+    setPersonas(result.value.personas);
+    const persona = result.value.personas.find((p) => p.active);
+    return `Active persona: ${persona?.name ?? 'switched'} (${result.value.status.instanceUrl ?? ''}). Metadata is refreshing.`;
+  };
+
+  const treeAction = async (
+    action: 'rename' | 'duplicate' | 'delete' | 'new-test' | 'new-folder',
+    node: ProjectTreeNode,
+  ) => {
+    if (!window.orgsaathi) return;
+    let result: IpcResult<ProjectTreeNode[]> | undefined;
+    if (action === 'new-test') {
+      const name = window.prompt('New test case name', 'Untitled test');
+      if (!name) return;
+      result = await window.orgsaathi.treeCreateTest(node.path, name, activeProfile?.connection ?? settings.defaultConnectionName);
+    } else if (action === 'new-folder') {
+      const name = window.prompt('New folder name', 'New folder');
+      if (!name) return;
+      result = await window.orgsaathi.treeCreateFolder(node.path, name);
+    } else if (action === 'rename') {
+      const name = window.prompt('Rename to', node.label);
+      if (!name || name === node.label) return;
+      result = await window.orgsaathi.treeRename(node.path, name);
+    } else if (action === 'duplicate') {
+      result = await window.orgsaathi.treeDuplicate(node.path);
+    } else {
+      if (!window.confirm(`Delete ${node.label}? This removes it from the project folder.`)) return;
+      result = await window.orgsaathi.treeRemove(node.path);
+    }
+    if (result.ok) {
+      setProjectTree(result.value);
+      setProjectNotice('Project updated.');
+    } else setProjectNotice(result.error);
+  };
+
+  const newRootTest = async () => {
+    const name = window.prompt('New test case name', 'Untitled test');
+    if (!name || !window.orgsaathi) return;
+    const result = await window.orgsaathi.treeCreateTest('', name, activeProfile?.connection ?? settings.defaultConnectionName);
+    if (result.ok) setProjectTree(result.value);
+    else setProjectNotice(result.error);
+  };
+
+  const newRootFolder = async () => {
+    const name = window.prompt('New folder name', 'New folder');
+    if (!name || !window.orgsaathi) return;
+    const result = await window.orgsaathi.treeCreateFolder('', name);
+    if (result.ok) setProjectTree(result.value);
+    else setProjectNotice(result.error);
+  };
+
+  const openTreeTest = async (node: ProjectTreeNode) => {
+    setSelectedTreePath(node.path);
+    setTestId(node.path);
+    if (!window.orgsaathi) return;
+    const result = await window.orgsaathi.treeRead(node.path);
+    if (!result.ok) {
+      setProjectErrors(result.error.split('\n'));
+      return;
+    }
+    const loaded = result.value.testCase as TestCase;
+    const loadedSteps = toUiSteps(loaded);
+    setCurrentTest(loaded);
+    setCurrentPath(result.value.path);
+    setSteps(loadedSteps);
+    if (loadedSteps[0]) setSelectedId(flatten(loadedSteps)[0]!.id);
+    setProjectErrors([]);
+    setProjectNotice(`Opened ${node.path}`);
+  };
 
   useEffect(() => {
     if (!window.orgsaathi) return;
@@ -850,6 +1024,9 @@ export default function App() {
       testCase: { ...currentTest, steps: steps.map(rebuild) },
       pauseOnError,
       breakpointStepIds,
+      variables: activeProfile?.variables ?? {},
+      recordVideo: settings.runner.recordVideo,
+      screenshotOnFailure: settings.runner.screenshotOnFailure,
     });
     if (!result.ok) {
       setRunning(false);
@@ -900,7 +1077,7 @@ export default function App() {
   );
 
   return (
-    <div className="app">
+    <div className={`app density-${settings.density}`}>
       <header className="header">
         <div className="brand">
           <span className="logo"><Icon d={I.check} size={15} /></span>
@@ -909,7 +1086,21 @@ export default function App() {
         </div>
         <div className="header-context">
           <span className="project">Sales Regression Suite</span>
-          <span className="env-pill"><span className="dot" /> DemoEnv · Sandbox</span>
+          <span className="header-profile">
+            <span className="dot" />
+            <select
+              aria-label="Active Environment Profile"
+              value={activeProfileId ?? ''}
+              onChange={(e) => void window.orgsaathi?.profilesSetActive(e.target.value).then(applyProfiles)}
+            >
+              {profiles.length === 0 && <option value="">No profile</option>}
+              {profiles.map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name} · {profile.connection}
+                </option>
+              ))}
+            </select>
+          </span>
         </div>
         <div className="header-actions">
           <button className="btn secondary" onClick={() => void openProject()}>
@@ -964,6 +1155,17 @@ export default function App() {
             onAbort={() => void window.orgsaathi?.runnerAbort()}
             onExport={(runId) => void exportReport(runId)}
           />
+        ) : rail === 'settings' ? (
+          <SettingsView
+            settings={settings}
+            profiles={profiles}
+            activeProfileId={activeProfileId}
+            personas={personas}
+            onSettings={updateSettings}
+            onSaveProfile={(profile) => void window.orgsaathi?.profilesSave(profile).then(applyProfiles)}
+            onRemoveProfile={(id) => void window.orgsaathi?.profilesRemove(id).then(applyProfiles)}
+            onSetActiveProfile={(id) => void window.orgsaathi?.profilesSetActive(id).then(applyProfiles)}
+          />
         ) : rail === 'explorer' ? (
           <OrgExplorer
             metadata={metadata}
@@ -980,14 +1182,23 @@ export default function App() {
               <button className="tab">Recent</button>
               <button className="tab">Favourites</button>
             </div>
-            <button className="icon-btn" aria-label="New test"><Icon d={I.plus} size={15} /></button>
+            <button className="icon-btn" aria-label="New test" onClick={() => void newRootTest()}><Icon d={I.plus} size={15} /></button>
           </div>
           <div className="search">
             <Icon d={I.search} size={14} />
             <input placeholder="Search tests" />
           </div>
+          <div className="tree-toolbar">
+            <button className="btn secondary" onClick={() => void newRootTest()}><Icon d={I.plus} size={12} /> New test</button>
+            <button className="btn secondary" onClick={() => void newRootFolder()}><Icon d={I.folder} size={12} /> New folder</button>
+          </div>
+          {projectRoot && <div className="tree-root-note" title={projectRoot}>{projectRoot}</div>}
           <div className="tree">
-            <TreeRows nodes={testTree} depth={0} selected={testId} onSelect={setTestId} />
+            {projectTree.length > 0 ? (
+              <TreeRows nodes={projectTree} depth={0} selected={selectedTreePath} onSelect={(node) => void openTreeTest(node)} onAction={(action, node) => void treeAction(action, node)} />
+            ) : (
+              <p className="hint" style={{ padding: '0 12px' }}>No tests in the project folder yet. Create the first test case.</p>
+            )}
           </div>
           <div className="tree-foot">
             <strong>Test Management</strong>
@@ -999,7 +1210,7 @@ export default function App() {
           <div className="editor-head">
             <div>
               <h1>{currentTest.name}</h1>
-              <p>Sales · Connection {currentTest.connection ?? 'DemoEnv'} · Environment Profile: Sandbox{currentPath ? ` · ${currentPath}` : ''}</p>
+              <p>Sales · Connection {currentTest.connection ?? 'DemoEnv'} · Environment Profile: {activeProfile?.name ?? 'none'}{currentPath ? ` · ${currentPath}` : ''}</p>
             </div>
             <div className="editor-tabs">
               <button className="tab active">Step Settings</button>
@@ -1071,7 +1282,7 @@ export default function App() {
 
         <aside
           className="checklist"
-          style={rail === 'plans' || rail === 'executions' ? { display: 'none' } : undefined}
+          style={rail === 'plans' || rail === 'executions' || rail === 'settings' ? { display: 'none' } : undefined}
           onDragOver={(e) => {
             if (e.dataTransfer.types.includes('text/orgsaathi-object')) e.preventDefault();
           }}
@@ -1107,7 +1318,7 @@ export default function App() {
       </div>
 
       <footer className="statusbar">
-        <span className="status-item"><span className="dot" /> DemoEnv · Sandbox</span>
+        <span className="status-item"><span className="dot" /> {activeProfile ? `${activeProfile.name} · ${activeProfile.connection}` : 'No profile'}</span>
         <span className="status-item"><Icon d={I.branch} size={13} /> main</span>
         <span className="status-item">
           {projectErrors.length === 0 ? '0 problems' : `${projectErrors.length} problems`}
@@ -1139,8 +1350,20 @@ export default function App() {
       {connectionsOpen && (
         <ConnectionsPanel
           connections={connections}
+          personas={personas}
+          defaultName={settings.defaultConnectionName}
+          defaultEnvironment={settings.defaultEnvironment}
           onClose={() => setConnectionsOpen(false)}
-          onAdd={(connection) => setConnections((cur) => [...cur, connection])}
+          onAdd={(connection) => {
+            setConnections((cur) => [...cur, connection]);
+            void window.orgsaathi?.personasList().then((result) => {
+              if (result.ok) setPersonas(result.value);
+            });
+          }}
+          onActivatePersona={activatePersona}
+          onRemovePersona={(id) => void window.orgsaathi?.personasRemove(id).then((result) => {
+            if (result.ok) setPersonas(result.value);
+          })}
         />
       )}
       {aiOpen && (

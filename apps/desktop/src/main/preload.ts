@@ -82,6 +82,10 @@ export interface RunRecord {
   summary: { total: number; passed: number; failed: number; skipped: number };
   results: RunStepResult[];
   instanceUrl?: string;
+  videoPath?: string;
+  videoWarning?: string;
+  /** file:// URL for the run video, added by main for the player. */
+  videoFileUrl?: string;
 }
 
 export type RunEvent =
@@ -91,10 +95,49 @@ export type RunEvent =
   | { type: 'finished'; runId: string; record: RunRecord }
   | { type: 'failed'; runId: string; error: string };
 
+
+export interface AppSettings {
+  density: 'comfortable' | 'compact';
+  defaultEnvironment: 'production' | 'sandbox';
+  defaultConnectionName: string;
+  runner: { pauseOnError: boolean; screenshotOnFailure: boolean; recordVideo: boolean };
+}
+
+export interface EnvironmentProfile {
+  id: string;
+  name: string;
+  connection: string;
+  variables: Record<string, string>;
+}
+
+export interface ProfilesState {
+  profiles: EnvironmentProfile[];
+  activeId: string | null;
+}
+
+export interface PersonaSummary {
+  id: string;
+  name: string;
+  environment: 'production' | 'sandbox';
+  instanceUrl?: string;
+  active: boolean;
+  tokenStored: 'safe-storage' | 'memory-only' | 'none';
+}
+
+export interface ProjectTreeNode {
+  path: string;
+  label: string;
+  kind: 'folder' | 'test';
+  badge?: string;
+  invalid?: boolean;
+  children?: ProjectTreeNode[];
+}
+
 export interface OrgSaathiBridge {
   getAppInfo(): Promise<AppInfo>;
   /** Start OAuth PKCE sign-in in the system browser. No password ever reaches OrgSaathi. */
   salesforceConnect(options: {
+    name?: string;
     clientId: string;
     environment: 'production' | 'sandbox';
     redirectUri?: string;
@@ -123,12 +166,31 @@ export interface OrgSaathiBridge {
     testCase: unknown;
     pauseOnError?: boolean;
     breakpointStepIds?: string[];
+    variables?: Record<string, string>;
+    recordVideo?: boolean;
+    screenshotOnFailure?: boolean;
   }): Promise<IpcResult<RunRecord>>;
   runnerAbort(): Promise<IpcResult<{ aborted: boolean }>>;
   runnerDecide(decision: 'continue' | 'abort'): Promise<IpcResult<{ decided: boolean }>>;
   runnerHistory(): Promise<IpcResult<RunRecord[]>>;
   runnerExportReport(runId: string): Promise<IpcResult<{ path: string } | null>>;
   onRunEvent(callback: (event: RunEvent) => void): () => void;
+  settingsGet(): Promise<IpcResult<AppSettings>>;
+  settingsUpdate(patch: Partial<AppSettings>): Promise<IpcResult<AppSettings>>;
+  profilesList(): Promise<IpcResult<ProfilesState>>;
+  profilesSave(profile: EnvironmentProfile): Promise<IpcResult<ProfilesState>>;
+  profilesRemove(id: string): Promise<IpcResult<ProfilesState>>;
+  profilesSetActive(id: string): Promise<IpcResult<ProfilesState>>;
+  personasList(): Promise<IpcResult<PersonaSummary[]>>;
+  personasActivate(id: string): Promise<IpcResult<{ personas: PersonaSummary[]; status: SalesforceConnectionStatus }>>;
+  personasRemove(id: string): Promise<IpcResult<PersonaSummary[]>>;
+  treeList(): Promise<IpcResult<{ root: string; nodes: ProjectTreeNode[] }>>;
+  treeRead(path: string): Promise<IpcResult<{ path: string; testCase: unknown }>>;
+  treeCreateTest(folder: string, name: string, connection: string): Promise<IpcResult<ProjectTreeNode[]>>;
+  treeCreateFolder(parent: string, name: string): Promise<IpcResult<ProjectTreeNode[]>>;
+  treeRename(path: string, newName: string): Promise<IpcResult<ProjectTreeNode[]>>;
+  treeDuplicate(path: string): Promise<IpcResult<ProjectTreeNode[]>>;
+  treeRemove(path: string): Promise<IpcResult<ProjectTreeNode[]>>;
 }
 
 const bridge: OrgSaathiBridge = {
@@ -191,6 +253,22 @@ const bridge: OrgSaathiBridge = {
     ipcRenderer.on('runner:event', listener);
     return () => ipcRenderer.removeListener('runner:event', listener);
   },
+  settingsGet: () => ipcRenderer.invoke('settings:get') as Promise<IpcResult<AppSettings>>,
+  settingsUpdate: (patch) => ipcRenderer.invoke('settings:update', patch) as Promise<IpcResult<AppSettings>>,
+  profilesList: () => ipcRenderer.invoke('profiles:list') as Promise<IpcResult<ProfilesState>>,
+  profilesSave: (profile) => ipcRenderer.invoke('profiles:save', profile) as Promise<IpcResult<ProfilesState>>,
+  profilesRemove: (id) => ipcRenderer.invoke('profiles:remove', id) as Promise<IpcResult<ProfilesState>>,
+  profilesSetActive: (id) => ipcRenderer.invoke('profiles:set-active', id) as Promise<IpcResult<ProfilesState>>,
+  personasList: () => ipcRenderer.invoke('personas:list') as Promise<IpcResult<PersonaSummary[]>>,
+  personasActivate: (id) => ipcRenderer.invoke('personas:activate', id) as Promise<IpcResult<{ personas: PersonaSummary[]; status: SalesforceConnectionStatus }>>,
+  personasRemove: (id) => ipcRenderer.invoke('personas:remove', id) as Promise<IpcResult<PersonaSummary[]>>,
+  treeList: () => ipcRenderer.invoke('tree:list') as Promise<IpcResult<{ root: string; nodes: ProjectTreeNode[] }>>,
+  treeRead: (path) => ipcRenderer.invoke('tree:read', path) as Promise<IpcResult<{ path: string; testCase: unknown }>>,
+  treeCreateTest: (folder, name, connection) => ipcRenderer.invoke('tree:create-test', folder, name, connection) as Promise<IpcResult<ProjectTreeNode[]>>,
+  treeCreateFolder: (parent, name) => ipcRenderer.invoke('tree:create-folder', parent, name) as Promise<IpcResult<ProjectTreeNode[]>>,
+  treeRename: (path, newName) => ipcRenderer.invoke('tree:rename', path, newName) as Promise<IpcResult<ProjectTreeNode[]>>,
+  treeDuplicate: (path) => ipcRenderer.invoke('tree:duplicate', path) as Promise<IpcResult<ProjectTreeNode[]>>,
+  treeRemove: (path) => ipcRenderer.invoke('tree:remove', path) as Promise<IpcResult<ProjectTreeNode[]>>,
 };
 
 contextBridge.exposeInMainWorld('orgsaathi', bridge);

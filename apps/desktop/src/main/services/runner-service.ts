@@ -26,6 +26,12 @@ export interface RunRequest {
   pauseOnError?: boolean;
   /** Step ids (or dotted paths) to pause before/after via the pause handler. */
   breakpointStepIds?: string[];
+  /** Environment Profile variables, available to steps as {Name}. */
+  variables?: Record<string, string>;
+  /** Settings default: record a run video (default true). */
+  recordVideo?: boolean;
+  /** Settings default: screenshot on failure (default true). */
+  screenshotOnFailure?: boolean;
 }
 
 export type RunEvent =
@@ -45,6 +51,10 @@ export interface RunRecord {
   summary: { total: number; passed: number; failed: number; skipped: number };
   results: StepResult[];
   instanceUrl?: string;
+  /** Recorded run video (WebM) under runs/<runId>/, when recording worked. */
+  videoPath?: string;
+  /** Why no video was recorded (for example ffmpeg missing); run unaffected. */
+  videoWarning?: string;
 }
 
 export interface RunnerDrivers {
@@ -52,6 +62,9 @@ export interface RunnerDrivers {
     connect?(connection: string): Promise<void>;
     screenshot?(): Promise<string>;
     close?(): Promise<void>;
+    /** Recorded video path, available after close(). */
+    videoPath?: string;
+    videoWarning?: string;
     [key: string]: unknown;
   };
   api: Record<string, unknown>;
@@ -64,7 +77,11 @@ export interface RunnerServiceDeps {
   runsDir: string;
   onEvent: (event: RunEvent) => void;
   /** Injectable for tests; defaults to Playwright + Salesforce drivers. */
-  createDrivers?: (session: RunnerSession, screenshotDir: string) => Promise<RunnerDrivers>;
+  createDrivers?: (
+    session: RunnerSession,
+    screenshotDir: string,
+    videoDir: string,
+  ) => Promise<RunnerDrivers>;
   /** Injectable engine for tests; defaults to @orgsaathi/runner. */
   runEngine?: (
     testCase: TestCase,
@@ -177,13 +194,21 @@ export class RunnerService {
     this.#deps.onEvent({ type: 'started', runId, testName: request.testCase.name, totalSteps });
 
     let drivers: RunnerDrivers | undefined;
+    let driversClosed = false;
     try {
+      // Video records into the same per-run folder as screenshots:
+      // userData/runs/<runId>/ (WebM, finalised when the driver closes).
       drivers = this.#deps.createDrivers
-        ? await this.#deps.createDrivers(session, screenshotDir)
-        : await this.#defaultDrivers(session, screenshotDir);
+        ? await this.#deps.createDrivers(session, screenshotDir, screenshotDir)
+        : await this.#defaultDrivers(session, screenshotDir, request.recordVideo !== false);
+      if (request.screenshotOnFailure === false) {
+        // Settings default off: failure screenshots are not captured.
+        delete drivers.ui.screenshot;
+      }
       const breakpoints = new Set(request.breakpointStepIds ?? []);
       const options: Record<string, unknown> = {
         pauseOnError: Boolean(request.pauseOnError) || breakpoints.size > 0,
+        initialVariables: { ...(request.variables ?? {}) },
         onStepResult: (result: StepResult) => {
           this.#deps.onEvent({ type: 'step', runId, result });
         },
@@ -205,6 +230,10 @@ export class RunnerService {
       const report = this.#deps.runEngine
         ? await this.#deps.runEngine(request.testCase, drivers, options)
         : await this.#defaultEngine(request.testCase, drivers, options);
+      // Close before recording history: closing finalises the video file
+      // and makes drivers.ui.videoPath available.
+      await drivers.ui.close?.().catch(() => undefined);
+      driversClosed = true;
       const record: RunRecord = {
         id: runId,
         testName: report.testName,
@@ -215,6 +244,8 @@ export class RunnerService {
         summary: report.summary,
         results: report.results,
         instanceUrl: session.instanceUrl,
+        ...(drivers.ui.videoPath ? { videoPath: drivers.ui.videoPath } : {}),
+        ...(drivers.ui.videoWarning ? { videoWarning: drivers.ui.videoWarning } : {}),
       };
       this.#saveHistory([record, ...this.history()].slice(0, MAX_HISTORY));
       this.#deps.onEvent({ type: 'finished', runId, record });
@@ -226,7 +257,7 @@ export class RunnerService {
     } finally {
       this.#activeRunId = null;
       this.#pauseDecision = null;
-      await drivers?.ui.close?.().catch(() => undefined);
+      if (!driversClosed) await drivers?.ui.close?.().catch(() => undefined);
     }
   }
 
@@ -261,7 +292,7 @@ export class RunnerService {
     );
   }
 
-  async #defaultDrivers(session: RunnerSession, screenshotDir: string): Promise<RunnerDrivers> {
+  async #defaultDrivers(session: RunnerSession, screenshotDir: string, recordVideo = true): Promise<RunnerDrivers> {
     const driverModule = await importEsm('@orgsaathi/playwright-driver');
     const salesforceModule = await importEsm('@orgsaathi/salesforce');
     const PlaywrightUiDriver = driverModule.PlaywrightUiDriver as new (
@@ -277,6 +308,9 @@ export class RunnerService {
       baseUrl: session.instanceUrl,
       frontDoorUrl: session.frontDoorUrl,
       screenshotDir,
+      // Record runs unless Settings turns video off; missing ffmpeg
+      // warns on the record, never fails it.
+      ...(recordVideo ? { recordVideoDir: screenshotDir } : {}),
       headless: false,
     });
     const api = new SalesforceApiDriver(
@@ -323,6 +357,12 @@ export function buildReportHtml(record: RunRecord): string {
         `<td>${escapeHtml(r.explanation ?? r.error ?? '')}</td></tr>`,
     )
     .join('\n');
+  const video = record.videoPath
+    ? `<h2>Run video</h2><p><video controls preload="metadata" style="max-width:100%" src="${escapeHtml(pathToFileURL(record.videoPath).toString())}"></video></p>` +
+      `<p><a href="${escapeHtml(pathToFileURL(record.videoPath).toString())}">Open the run video file</a> (${escapeHtml(record.videoPath)})</p>`
+    : record.videoWarning
+      ? `<p class="meta">${escapeHtml(record.videoWarning)}</p>`
+      : '';
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>OrgSaathi run report — ${escapeHtml(record.testName)}</title>
@@ -340,5 +380,6 @@ tr.failed td:nth-child(3){color:#b42318;font-weight:600}
 ${record.summary.passed} passed, ${record.summary.failed} failed, ${record.summary.skipped} skipped of ${record.summary.total}</p>
 <table><thead><tr><th>Step</th><th>Description</th><th>Status</th><th>Duration</th><th>Details</th></tr></thead>
 <tbody>${rows}</tbody></table>
+${video}
 </body></html>`;
 }

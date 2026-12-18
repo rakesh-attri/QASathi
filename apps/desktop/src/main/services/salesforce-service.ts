@@ -164,6 +164,22 @@ export class SalesforceService {
     }
   }
 
+  /** Current stored connection (main-process only; contains the refresh token). */
+  currentConnection(): StoredConnection | null {
+    return this.#connection ? { ...this.#connection } : null;
+  }
+
+  /**
+   * Switch the active session to another persona's stored connection.
+   * The access token is dropped and refreshed lazily on next use.
+   */
+  adoptConnection(connection: StoredConnection): ConnectionStatus {
+    this.#accessToken = null;
+    this.#connection = { ...connection };
+    this.#persisted = this.#deps.storage.save(this.#connection);
+    return this.status();
+  }
+
   disconnect(): ConnectionStatus {
     this.#accessToken = null;
     this.#connection = null;

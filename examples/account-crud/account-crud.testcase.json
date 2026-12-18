@@ -1,0 +1,14 @@
+{
+  "formatVersion": 1,
+  "name": "Account CRUD with Assertions",
+  "connection": "DemoEnv",
+  "steps": [
+    { "id": "s1", "type": "salesforce.connect", "connection": "DemoEnv" },
+    { "id": "s2", "type": "api.create", "object": "Account", "fields": { "Name": "OrgSaathi Example Co", "Industry": "Technology", "Type": "Prospect" }, "output": { "id": "AccountId" } },
+    { "id": "s3", "type": "api.read", "object": "Account", "recordId": "{AccountId}", "fields": ["Name", "Industry", "Type"], "assert": [ { "field": "Name", "equals": "OrgSaathi Example Co" }, { "field": "Industry", "equals": "Technology" } ] },
+    { "id": "s4", "type": "api.update", "object": "Account", "recordId": "{AccountId}", "fields": { "Type": "Customer" } },
+    { "id": "s5", "type": "api.soql", "query": "SELECT Id, Type FROM Account WHERE Id = '{AccountId}'", "assert": [ { "field": "Type", "equals": "Customer" } ] },
+    { "id": "s6", "type": "api.delete", "object": "Account", "recordId": "{AccountId}" },
+    { "id": "s7", "type": "api.soql", "query": "SELECT Id FROM Account WHERE Id = '{AccountId}'", "assert": [ { "field": "Id", "equals": null } ] }
+  ]
+}
