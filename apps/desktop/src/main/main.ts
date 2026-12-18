@@ -1,8 +1,9 @@
-import { app, BrowserWindow, WebContentsView, desktopCapturer, ipcMain, screen } from 'electron';
+import { app, BrowserWindow, WebContentsView, desktopCapturer, ipcMain, screen, session } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { registerServiceIpc } from './ipc';
+import { configureProxyFromEnv, parseProxyEnv, applyProxyToSession } from './services/proxy-service';
 import { initAutoUpdate } from './services/update-service';
 
 const isDev = process.env.ORGSAATHI_DEV === '1';
@@ -54,6 +55,13 @@ async function startCapture(url: string): Promise<void> {
         sandbox: true,
       },
     });
+    // The capture view must reach the org through the same proxy as
+    // the main window when one is configured via the environment.
+    // (No-op on machines without proxy env vars.)
+    const proxy = parseProxyEnv(process.env);
+    if (proxy) {
+      await applyProxyToSession(captureView.webContents.session, proxy);
+    }
     mainWindow.contentView.addChildView(captureView);
     captureView.webContents.on('did-finish-load', () => {
       void collectorScript().then((script) =>
@@ -208,7 +216,10 @@ ipcMain.on('capture:snapshot', (_event, snapshot: { label?: string }) => {
   mainWindow?.webContents.send('capture:snapshot', snapshot);
 });
 
-void app.whenReady().then(() => {
+void app.whenReady().then(async () => {
+  // Sandbox/corporate environments may require an authenticated HTTP
+  // proxy from https_proxy env vars; normal machines are unaffected.
+  await configureProxyFromEnv(app, [session.defaultSession]);
   registerServiceIpc();
   initAutoUpdate();
   createWindow();
