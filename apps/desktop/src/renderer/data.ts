@@ -1,12 +1,6 @@
-import {
-  validateTestCase,
-  type Step as CoreStep,
-  type TestCase,
-  type ValidationResult,
-} from '@orgsaathi/core';
+import type { Step as CoreStep, TestCase } from '@orgsaathi/core';
 import type { StepTypeDefinition } from '@orgsaathi/palette';
 import type { DraftResult, OrgMetadata } from '@orgsaathi/capture';
-import bundledTestCase from './create-and-convert-lead.testcase.json';
 
 export type StepStatus = 'passed' | 'pending' | 'running' | 'failed' | 'skipped';
 
@@ -26,21 +20,6 @@ export interface Connection {
   instanceUrl?: string;
 }
 
-/**
- * Demo-only example test case (a copy of
- * examples/create-and-convert-lead/create-and-convert-lead.testcase.json),
- * parsed and checked by the real core validator at startup. It is shown
- * only when an explicit demo flag is set (ORGSAATHI_DEMO_STUDIO=1);
- * a normal first launch starts with no test open.
- */
-export const demoValidation: ValidationResult = validateTestCase(bundledTestCase);
-
-export const demoTestCase: TestCase = demoValidation.value ?? {
-  formatVersion: 1,
-  name: 'Untitled test',
-  steps: [],
-};
-
 function toUiStep(step: CoreStep, fallbackId: string): UiStep {
   const children =
     'children' in step && Array.isArray(step.children)
@@ -54,10 +33,6 @@ function toUiStep(step: CoreStep, fallbackId: string): UiStep {
   };
 }
 
-export const demoInitialSteps: UiStep[] = demoTestCase.steps.map((step, i) =>
-  toUiStep(step, `step-${i + 1}`),
-);
-
 /** Convert a loaded test case into checklist steps. */
 export function toUiSteps(loaded: TestCase): UiStep[] {
   return loaded.steps.map((step, i) => toUiStep(step, `step-${i + 1}`));
@@ -66,11 +41,6 @@ export function toUiSteps(loaded: TestCase): UiStep[] {
 export function countSteps(steps: UiStep[]): number {
   return steps.reduce((n, s) => n + 1 + (s.children ? countSteps(s.children) : 0), 0);
 }
-
-export const demoConnections: Connection[] = [
-  { id: 'conn-demo', name: 'DemoEnv', environment: 'Sandbox', status: 'Connected' },
-  { id: 'conn-qa', name: 'QA Org', environment: 'Sandbox', status: 'Not connected' },
-];
 
 /** Sensible starter values for a draft step created from the palette. */
 const PARAM_DEFAULTS: Record<string, unknown> = {
@@ -132,33 +102,6 @@ export function draftStepFromPalette(definition: StepTypeDefinition): UiStep {
     ...(children ? { children } : {}),
   };
 }
-
-/**
- * Bundled Lead metadata for Step Builder capture resolution. In the
- * full product this comes from the connected org's Describe cache;
- * note the metadata label for Status is bare ("Status") while the
- * Lightning UI label is object-prefixed ("Lead Status").
- */
-export const leadMetadata: OrgMetadata = {
-  objects: [
-    {
-      apiName: 'Lead',
-      label: 'Lead',
-      fields: [
-        {
-          apiName: 'Status',
-          label: 'Status',
-          type: 'picklist',
-          picklistValues: ['New', 'Working - Contacted', 'Nurturing', 'Qualified'],
-        },
-        { apiName: 'LastName', label: 'Last Name', type: 'string', required: true },
-        { apiName: 'Company', label: 'Company', type: 'string', required: true },
-        { apiName: 'Email', label: 'Email', type: 'email' },
-        { apiName: 'Phone', label: 'Phone', type: 'phone' },
-      ],
-    },
-  ],
-};
 
 /** Convert a captured draft step into a checklist step. */
 export function draftToUiStep(draft: DraftResult, value: string, passed: boolean): UiStep {

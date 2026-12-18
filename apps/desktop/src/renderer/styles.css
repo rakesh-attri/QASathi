@@ -228,7 +228,7 @@ input, select { font: inherit; }
   display: flex; justify-content: flex-end; z-index: 20;
 }
 .builder {
-  width: 400px; max-width: 92vw; height: 100%; background: var(--surface);
+  width: 380px; max-width: 92vw; height: 100%; background: var(--surface);
   display: flex; flex-direction: column; box-shadow: -16px 0 40px rgba(11, 46, 42, 0.25);
 }
 .builder-head {
@@ -416,3 +416,23 @@ input, select { font: inherit; }
 .recent-text { display: flex; flex-direction: column; min-width: 0; }
 .recent-text strong { font-size: 13.5px; }
 .recent-text .hint { margin: 1px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- name dialog (Electron has no window.prompt) ---------- */
+.dialog-overlay { justify-content: center; align-items: center; z-index: 40; }
+.name-dialog {
+  width: 420px; max-width: 92vw; background: var(--surface);
+  border-radius: var(--radius-lg); overflow: hidden;
+  box-shadow: 0 24px 60px rgba(11, 46, 42, 0.35);
+  display: flex; flex-direction: column;
+}
+.name-dialog .builder-head .icon-btn { margin-left: auto; }
+.name-dialog-body { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.name-dialog-body p { margin: 0; }
+.dialog-error { color: var(--danger); }
+.btn.danger { background: var(--danger); color: #fff; }
+.tree-notice { padding: 0 12px; }
+
+/* ---------- files view ---------- */
+.files-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.files-table th, .files-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.files-table th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }

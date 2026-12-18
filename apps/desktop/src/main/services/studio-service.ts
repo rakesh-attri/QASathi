@@ -120,7 +120,9 @@ function slug(name: string): string {
 function requireName(name: string, what: string): string {
   const trimmed = name.trim();
   if (!trimmed) throw new Error(`Give the ${what} a name first.`);
-  if (/[\\/]/.test(trimmed)) throw new Error(`The ${what} name cannot contain slashes.`);
+  if (/[\\/:*?"<>|]/.test(trimmed)) {
+    throw new Error(`The ${what} name cannot contain \ / : * ? " < > | characters.`);
+  }
   return trimmed;
 }
 
@@ -582,6 +584,10 @@ export class ProjectTreeService {
     if (!validation.valid || !validation.value) {
       throw new Error(`Could not create the test case: ${validation.errors.join('; ')}`);
     }
+    const siblings = this.#walk(folderRel);
+    if (siblings.some((n) => n.kind === 'test' && n.label.toLowerCase() === cleanName.toLowerCase())) {
+      throw new Error(`A test named "${cleanName}" already exists here. Give it a different name.`);
+    }
     const file = this.#uniqueFile(folderRel, `${slug(cleanName)}.testcase.json`);
     writeJson(this.#resolve(file), validation.value);
     return this.list();
@@ -590,7 +596,7 @@ export class ProjectTreeService {
   createFolder(parentRel: string, name: string): ProjectTreeNode[] {
     const cleanName = requireName(name, 'folder');
     const rel = parentRel ? `${parentRel}/${cleanName}` : cleanName;
-    if (fs.existsSync(this.#resolve(rel))) throw new Error(`A folder named ${cleanName} already exists here.`);
+    if (fs.existsSync(this.#resolve(rel))) throw new Error(`A folder named "${cleanName}" already exists here. Give it a different name.`);
     fs.mkdirSync(this.#resolve(rel), { recursive: true });
     return this.list();
   }
@@ -601,7 +607,7 @@ export class ProjectTreeService {
     const parentRel = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
     if (fs.statSync(abs).isDirectory()) {
       const target = parentRel ? `${parentRel}/${cleanName}` : cleanName;
-      if (fs.existsSync(this.#resolve(target))) throw new Error(`A folder named ${cleanName} already exists here.`);
+      if (fs.existsSync(this.#resolve(target))) throw new Error(`A folder named "${cleanName}" already exists here. Give it a different name.`);
       fs.renameSync(abs, this.#resolve(target));
     } else {
       const { testCase } = this.read(rel);
@@ -609,6 +615,10 @@ export class ProjectTreeService {
       const validation = validateTestCase(renamed);
       if (!validation.valid || !validation.value) {
         throw new Error(`Could not rename: ${validation.errors.join('; ')}`);
+      }
+      const siblings = this.#walk(parentRel);
+      if (siblings.some((n) => n.kind === 'test' && n.path !== rel && n.label.toLowerCase() === cleanName.toLowerCase())) {
+        throw new Error(`A test named "${cleanName}" already exists here. Give it a different name.`);
       }
       const target = this.#uniqueFile(parentRel, `${slug(cleanName)}.testcase.json`, rel);
       writeJson(this.#resolve(target), validation.value);

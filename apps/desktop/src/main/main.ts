@@ -22,12 +22,19 @@ let lastSnapshotAt = 0;
 function layoutCaptureView(): void {
   if (!mainWindow || !captureView) return;
   const { width, height } = mainWindow.getContentBounds();
-  // Leave the right-hand Step Builder draft panel (400px) uncovered.
+  // The embedded org browser takes most of the window, like a real
+  // desktop browser; only the icon rail (56px) and the Step Builder
+  // draft panel (380px) stay uncovered. Lightning needs desktop
+  // width or its layout collapses into a squeezed column.
+  const railWidth = 0; // browser covers the rail while recording
+  const panelWidth = 380;
+  const headerHeight = 56;
+  const statusHeight = 28;
   captureView.setBounds({
-    x: 330,
-    y: 56,
-    width: Math.max(320, width - 330 - 400),
-    height: Math.max(320, height - 56 - 28),
+    x: railWidth,
+    y: headerHeight,
+    width: Math.max(480, width - railWidth - panelWidth),
+    height: Math.max(320, height - headerHeight - statusHeight),
   });
 }
 

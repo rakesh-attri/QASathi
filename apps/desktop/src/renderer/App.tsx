@@ -16,11 +16,6 @@ import {
   apiCreateStepFromObject,
   draftStepFromPalette,
   draftToUiStep,
-  leadMetadata,
-  demoConnections,
-  demoInitialSteps,
-  demoTestCase,
-  demoValidation,
   toOrgMetadata,
   toUiSteps,
   type Connection,
@@ -186,11 +181,15 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function StepBuilderPanel({ draft, metadataNote, onClose, onAdd }: {
+function StepBuilderPanel({ draft, metadataNote, onClose, onAdd, onPrevStep, onNextStep, onRun, onStop }: {
   draft?: DraftResult | undefined;
   metadataNote?: string;
   onClose: () => void;
   onAdd: (value: string, passed: boolean) => void;
+  onPrevStep: () => void;
+  onNextStep: () => void;
+  onRun: () => void;
+  onStop: () => void;
 }) {
   const [value, setValue] = useState(draft?.form.interaction.value || 'New');
   useEffect(() => {
@@ -212,10 +211,10 @@ function StepBuilderPanel({ draft, metadataNote, onClose, onAdd }: {
         </div>
 
         <div className="transport">
-          <button aria-label="Previous step"><Icon d={I.prev} size={15} /></button>
-          <button className="transport-play" aria-label="Run"><Icon d={I.play} size={15} /></button>
-          <button aria-label="Next step"><Icon d={I.next} size={15} /></button>
-          <button aria-label="Stop"><Icon d={I.stop} size={13} /></button>
+          <button aria-label="Previous step" title="Select previous step" onClick={onPrevStep}><Icon d={I.prev} size={15} /></button>
+          <button className="transport-play" aria-label="Run" title="Run test" onClick={onRun}><Icon d={I.play} size={15} /></button>
+          <button aria-label="Next step" title="Select next step" onClick={onNextStep}><Icon d={I.next} size={15} /></button>
+          <button aria-label="Stop" title="Stop run / close Step Builder" onClick={onStop}><Icon d={I.stop} size={13} /></button>
         </div>
 
         <div className="builder-body">
@@ -681,6 +680,72 @@ function OrgExplorer({ metadata, status, onRefresh, onAddApiCreate }: {
 }
 
 
+
+function FilesView({ tree, root, notice, onOpenTest, onAction, onNewTest, onNewFolder }: {
+  tree: ProjectTreeNode[];
+  root: string;
+  notice: string;
+  onOpenTest: (node: ProjectTreeNode) => void;
+  onAction: (action: 'rename' | 'duplicate' | 'delete' | 'new-test' | 'new-folder', node: ProjectTreeNode) => void;
+  onNewTest: () => void;
+  onNewFolder: () => void;
+}) {
+  const rows: { node: ProjectTreeNode; depth: number }[] = [];
+  const walk = (nodes: ProjectTreeNode[], depth: number) => {
+    for (const node of nodes) {
+      rows.push({ node, depth });
+      if (node.children) walk(node.children, depth + 1);
+    }
+  };
+  walk(tree, 0);
+  return (
+    <main className="editor files-view">
+      <div className="editor-head">
+        <div>
+          <h1>Project files</h1>
+          <p>{root || 'Project folder'}</p>
+        </div>
+        <div className="welcome-actions">
+          <button className="btn primary" onClick={onNewTest}><Icon d={I.plus} size={14} /> New test</button>
+          <button className="btn secondary" onClick={onNewFolder}><Icon d={I.folder} size={14} /> New folder</button>
+        </div>
+      </div>
+      {notice && <p className="hint metadata" role="status">{notice}</p>}
+      <section className="editor-card">
+        {rows.length === 0 ? (
+          <p className="hint">No files yet. Create a test or folder to start this project.</p>
+        ) : (
+          <table className="files-table">
+            <thead><tr><th>Name</th><th>Path</th><th>Type</th><th>Actions</th></tr></thead>
+            <tbody>
+              {rows.map(({ node, depth }) => (
+                <tr key={node.path}>
+                  <td style={{ paddingLeft: 12 + depth * 18 }}>
+                    <Icon d={node.kind === 'folder' ? I.folder : I.flask} size={14} /> {node.label}
+                    {node.badge ? ` (${node.badge})` : ''}
+                  </td>
+                  <td className="hint">{node.path}</td>
+                  <td>{node.kind === 'folder' ? 'Folder' : 'Test case'}</td>
+                  <td>
+                    {node.kind === 'test' && (
+                      <button className="btn secondary" onClick={() => onOpenTest(node)}>Open</button>
+                    )}{' '}
+                    <button className="btn ghost" onClick={() => onAction('rename', node)}>Rename</button>{' '}
+                    {node.kind === 'test' && (
+                      <button className="btn ghost" onClick={() => onAction('duplicate', node)}>Duplicate</button>
+                    )}{' '}
+                    <button className="btn ghost" onClick={() => onAction('delete', node)}>Delete</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </main>
+  );
+}
+
 function WelcomeScreen({ projectName, projectRoot, recentTests, orgConnected, hasTest, hasSteps, hasRun, onCreateTest, onConnect, onOpenFile, onOpenTest }: {
   projectName: string;
   projectRoot: string;
@@ -847,27 +912,93 @@ function ProjectsHome({ workspace, notice, onCreate, onOpen, onRemoveRecent }: {
   );
 }
 
+
+/* Electron does not implement window.prompt (it returns null without
+   showing anything), so name entry must be an in-app dialog. */
+type NameDialogState = {
+  id?: number;
+  title: string;
+  label: string;
+  initial: string;
+  confirmLabel: string;
+  danger?: boolean;
+  message?: string;
+  onSubmit: (name: string) => Promise<string | null>;
+};
+
+function NameDialog({ dialog, onClose }: { dialog: NameDialogState; onClose: (id?: number) => void }) {
+  const dialogId = dialog.id;
+  const [name, setName] = useState(dialog.initial);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (dialog.message) {
+      setBusy(true);
+      const err = await dialog.onSubmit(name);
+      setBusy(false);
+      if (err) setError(err); else onClose(dialogId);
+      return;
+    }
+    if (!name.trim()) { setError(`${dialog.label} is required.`); return; }
+    setBusy(true);
+    const err = await dialog.onSubmit(name.trim());
+    setBusy(false);
+    if (err) setError(err); else onClose(dialogId);
+  };
+  return (
+    <div className="builder-overlay dialog-overlay" role="dialog" aria-modal="true" aria-label={dialog.title}>
+      <form
+        className="name-dialog"
+        onSubmit={(e) => { e.preventDefault(); void submit(); }}
+      >
+        <div className="builder-head">
+          <div><strong>{dialog.title}</strong></div>
+          <button type="button" className="icon-btn" aria-label="Close dialog" onClick={() => onClose(dialogId)}>
+            <Icon d={I.x} size={16} />
+          </button>
+        </div>
+        <div className="name-dialog-body">
+          {dialog.message ? (
+            <p>{dialog.message}</p>
+          ) : (
+            <Field label={dialog.label}>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                autoFocus
+                aria-label={dialog.label}
+              />
+            </Field>
+          )}
+          {error && <p className="hint dialog-error" role="alert">{error}</p>}
+        </div>
+        <div className="builder-foot">
+          <button type="button" className="btn ghost" onClick={() => onClose(dialogId)}>Cancel</button>
+          <button type="submit" className={`btn ${dialog.danger ? 'danger' : 'primary'}`} disabled={busy}>
+            {busy ? 'Working…' : dialog.confirmLabel}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 export default function App() {
   const query = new URLSearchParams(window.location.search);
   const [rail, setRail] = useState(() =>
     query.get('plans') === '1' ? 'plans' : query.get('explorer') === '1' ? 'explorer' : query.get('executions') === '1' ? 'executions' : query.get('settings') === '1' ? 'settings' : 'tests',
   );
-  const demo = query.get('demo') === '1';
-  const [steps, setSteps] = useState<UiStep[]>(demo ? demoInitialSteps : []);
-  const [selectedId, setSelectedId] = useState<string>(() =>
-    demo ? (flatten(demoInitialSteps)[2] ?? demoInitialSteps[0])!.id : '',
-  );
+  const [steps, setSteps] = useState<UiStep[]>([]);
+  const [selectedId, setSelectedId] = useState<string>('');
   const [builderOpen, setBuilderOpen] = useState(() => query.get('builder') === '1');
   const [paletteOpen, setPaletteOpen] = useState(() => query.get('palette') === '1');
   const [connectionsOpen, setConnectionsOpen] = useState(() => query.get('connections') === '1');
   const [aiOpen, setAiOpen] = useState(() => query.get('ai') === '1');
-  const [connections, setConnections] = useState<Connection[]>(demo ? demoConnections : []);
+  const [connections, setConnections] = useState<Connection[]>([]);
   const [running, setRunning] = useState(false);
-  const [currentTest, setCurrentTest] = useState<TestCase | null>(demo ? demoTestCase : null);
+  const [currentTest, setCurrentTest] = useState<TestCase | null>(null);
   const [currentPath, setCurrentPath] = useState<string | undefined>(undefined);
-  const [projectErrors, setProjectErrors] = useState<string[]>(
-    demo && !demoValidation.valid ? demoValidation.errors : [],
-  );
+  const [projectErrors, setProjectErrors] = useState<string[]>([]);
   const [projectNotice, setProjectNotice] = useState('');
   const [captureDraft, setCaptureDraft] = useState<DraftResult | undefined>(undefined);
   const [metadata, setMetadata] = useState<MetadataObjectPayload[]>([]);
@@ -892,6 +1023,12 @@ export default function App() {
   const [selectedTreePath, setSelectedTreePath] = useState('');
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [workspaceNotice, setWorkspaceNotice] = useState('');
+  const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
+  const openNameDialog = (dialog: NameDialogState) =>
+    setNameDialog({ ...dialog, id: Date.now() + Math.random() });
+  const [treeTab, setTreeTab] = useState<'all' | 'recent' | 'favourites'>('all');
+  const [treeSearch, setTreeSearch] = useState('');
+  const [editorTab, setEditorTab] = useState<'settings' | 'assertions' | 'data'>('settings');
   const projectOpen = Boolean(workspace?.open);
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null;
 
@@ -956,7 +1093,7 @@ export default function App() {
     setWorkspace(result.value);
     if (result.value.open) {
       setRail('tests');
-      if (!demo) {
+      {
         setCurrentTest(null);
         setSteps([]);
         setSelectedId('');
@@ -1014,52 +1151,6 @@ export default function App() {
     return `Active persona: ${persona?.name ?? 'switched'} (${result.value.status.instanceUrl ?? ''}). Metadata is refreshing.`;
   };
 
-  const treeAction = async (
-    action: 'rename' | 'duplicate' | 'delete' | 'new-test' | 'new-folder',
-    node: ProjectTreeNode,
-  ) => {
-    if (!window.orgsaathi) return;
-    let result: IpcResult<ProjectTreeNode[]> | undefined;
-    if (action === 'new-test') {
-      const name = window.prompt('New test case name', 'Untitled test');
-      if (!name) return;
-      result = await window.orgsaathi.treeCreateTest(node.path, name, activeProfile?.connection ?? settings.defaultConnectionName);
-    } else if (action === 'new-folder') {
-      const name = window.prompt('New folder name', 'New folder');
-      if (!name) return;
-      result = await window.orgsaathi.treeCreateFolder(node.path, name);
-    } else if (action === 'rename') {
-      const name = window.prompt('Rename to', node.label);
-      if (!name || name === node.label) return;
-      result = await window.orgsaathi.treeRename(node.path, name);
-    } else if (action === 'duplicate') {
-      result = await window.orgsaathi.treeDuplicate(node.path);
-    } else {
-      if (!window.confirm(`Delete ${node.label}? This removes it from the project folder.`)) return;
-      result = await window.orgsaathi.treeRemove(node.path);
-    }
-    if (result.ok) {
-      setProjectTree(result.value);
-      setProjectNotice('Project updated.');
-    } else setProjectNotice(result.error);
-  };
-
-  const newRootTest = async () => {
-    const name = window.prompt('New test case name', 'Untitled test');
-    if (!name || !window.orgsaathi) return;
-    const result = await window.orgsaathi.treeCreateTest('', name, activeProfile?.connection ?? settings.defaultConnectionName);
-    if (result.ok) setProjectTree(result.value);
-    else setProjectNotice(result.error);
-  };
-
-  const newRootFolder = async () => {
-    const name = window.prompt('New folder name', 'New folder');
-    if (!name || !window.orgsaathi) return;
-    const result = await window.orgsaathi.treeCreateFolder('', name);
-    if (result.ok) setProjectTree(result.value);
-    else setProjectNotice(result.error);
-  };
-
   const openTreeTest = async (node: ProjectTreeNode) => {
     setSelectedTreePath(node.path);
     if (!window.orgsaathi) return;
@@ -1076,6 +1167,115 @@ export default function App() {
     if (loadedSteps[0]) setSelectedId(flatten(loadedSteps)[0]!.id);
     setProjectErrors([]);
     setProjectNotice(`Opened ${node.path}`);
+  };
+
+
+  const findTreeNode = (nodes: ProjectTreeNode[], label: string): ProjectTreeNode | undefined => {
+    for (const node of nodes) {
+      if (node.kind === 'test' && node.label === label) return node;
+      const found = node.children ? findTreeNode(node.children, label) : undefined;
+      if (found) return found;
+    }
+    return undefined;
+  };
+
+  const createTestIn = async (folder: string, name: string): Promise<string | null> => {
+    if (!window.orgsaathi) return 'Creating tests runs in the desktop app.';
+    const result = await window.orgsaathi.treeCreateTest(
+      folder, name, activeProfile?.connection ?? settings.defaultConnectionName,
+    );
+    if (!result.ok) return result.error;
+    setProjectTree(result.value);
+    const created = findTreeNode(result.value, name);
+    if (created) {
+      await openTreeTest(created);
+      setProjectNotice(`Created ${name}. Record steps with the Step Builder or add them from the palette.`);
+    } else {
+      setProjectNotice(`Created ${name}.`);
+    }
+    return null;
+  };
+
+  const createFolderIn = async (folder: string, name: string): Promise<string | null> => {
+    if (!window.orgsaathi) return 'Creating folders runs in the desktop app.';
+    const result = await window.orgsaathi.treeCreateFolder(folder, name);
+    if (!result.ok) return result.error;
+    setProjectTree(result.value);
+    setProjectNotice(`Created folder ${name}.`);
+    return null;
+  };
+
+  const treeAction = async (
+    action: 'rename' | 'duplicate' | 'delete' | 'new-test' | 'new-folder',
+    node: ProjectTreeNode,
+  ) => {
+    if (!window.orgsaathi) { setProjectNotice('Project actions run in the desktop app.'); return; }
+    if (action === 'new-test') {
+      openNameDialog({
+        title: 'New test case', label: 'Test case name', initial: 'Untitled test',
+        confirmLabel: 'Create test',
+        onSubmit: (name) => createTestIn(node.path, name),
+      });
+      return;
+    }
+    if (action === 'new-folder') {
+      openNameDialog({
+        title: 'New folder', label: 'Folder name', initial: 'New folder',
+        confirmLabel: 'Create folder',
+        onSubmit: (name) => createFolderIn(node.path, name),
+      });
+      return;
+    }
+    if (action === 'rename') {
+      openNameDialog({
+        title: 'Rename', label: 'New name', initial: node.label,
+        confirmLabel: 'Rename',
+        onSubmit: async (name) => {
+          if (name === node.label) return null;
+          const result = await window.orgsaathi!.treeRename(node.path, name);
+          if (!result.ok) return result.error;
+          setProjectTree(result.value);
+          setProjectNotice('Project updated.');
+          return null;
+        },
+      });
+      return;
+    }
+    if (action === 'delete') {
+      openNameDialog({
+        title: 'Delete', label: '', initial: '', confirmLabel: 'Delete', danger: true,
+        message: `Delete ${node.label}? This removes it from the project folder.`,
+        onSubmit: async () => {
+          const result = await window.orgsaathi!.treeRemove(node.path);
+          if (!result.ok) return result.error;
+          setProjectTree(result.value);
+          setProjectNotice('Project updated.');
+          return null;
+        },
+      });
+      return;
+    }
+    const result = await window.orgsaathi.treeDuplicate(node.path);
+    if (result.ok) {
+      setProjectTree(result.value);
+      setProjectNotice('Project updated.');
+    } else setProjectNotice(result.error);
+  };
+
+  const newRootTest = () => {
+    openNameDialog({
+      title: 'New test case', label: 'Test case name', initial: 'Untitled test',
+      confirmLabel: 'Create test',
+      onSubmit: (name) => createTestIn('', name),
+    });
+  };
+
+  const newRootFolder = () => {
+    openNameDialog({
+      title: 'New folder', label: 'Folder name', initial: 'New folder',
+      confirmLabel: 'Create folder',
+      onSubmit: (name) => createFolderIn('', name),
+    });
   };
 
   useEffect(() => {
@@ -1127,14 +1327,15 @@ export default function App() {
     if (!window.orgsaathi) return;
     return window.orgsaathi.onCaptureSnapshot((raw) => {
       const snapshot = raw as ElementSnapshot;
-      // Real fetched org metadata when available; bundled Lead metadata
-      // is only a fallback before the first connect/fetch completes.
+      // Only real fetched org metadata is used; before the first
+      // connect/fetch the field stays unresolved rather than guessing
+      // from bundled dummy metadata.
       const usingFetched = metadata.length > 0;
-      const orgMetadata = usingFetched ? toOrgMetadata(metadata) : leadMetadata;
+      const orgMetadata = toOrgMetadata(metadata);
       setCaptureMetadataNote(
         usingFetched
           ? `Resolved against fetched org metadata (${metadata.length} objects).`
-          : 'No fetched org metadata yet — resolved against bundled demo metadata. Connect an org to fetch the real thing.',
+          : 'No org metadata fetched yet. Connect an org so fields resolve against real metadata.',
       );
       const resolution = resolveField(snapshot, orgMetadata);
       setCaptureDraft(buildDraftStep(snapshot, resolution, orgMetadata));
@@ -1162,10 +1363,25 @@ export default function App() {
     }
   };
 
+  const moveStepSelection = (delta: number) => {
+    const flatSteps = flatten(steps);
+    if (flatSteps.length === 0) { setProjectNotice('No steps yet. Add a step from the palette or record one with the Step Builder.'); return; }
+    const idx = flatSteps.findIndex((s) => s.id === selectedId);
+    const next = flatSteps[Math.min(flatSteps.length - 1, Math.max(0, (idx < 0 ? 0 : idx) + delta))]!;
+    setSelectedId(next.id);
+    setProjectNotice(`Selected step: ${stepWording(next.core)}`);
+  };
+
+  const stopRun = async () => {
+    if (!running) { setRunNotice('No run in progress.'); setProjectNotice('No run in progress.'); return; }
+    await window.orgsaathi?.runnerAbort();
+    setRunNotice('Stopping run…');
+  };
+
   const openBuilder = async () => {
     setBuilderOpen(true);
     if (!window.orgsaathi) return;
-    const result = await window.orgsaathi.openCaptureOrg('/lightning/o/Lead/list?filterName=__Recent');
+    const result = await window.orgsaathi.openCaptureOrg('/lightning/page/home');
     if (!result.ok) setProjectNotice(result.error);
   };
 
@@ -1278,6 +1494,12 @@ export default function App() {
     if (running) return;
     if (!currentTest) {
       setRunNotice('Create or open a test before running.');
+      setProjectNotice('Create or open a test before running.');
+      return;
+    }
+    if (flat.length === 0) {
+      setRunNotice('This test has no steps yet. Add a step from the palette or record one with the Step Builder.');
+      setProjectNotice('This test has no steps yet. Add a step first.');
       return;
     }
     if (!window.orgsaathi) {
@@ -1332,6 +1554,39 @@ export default function App() {
     connections.some((connection) => connection.status === 'Connected') ||
     (metadataStatus?.objectCount ?? 0) > 0;
   const projectDisplayName = workspace?.open?.name ?? 'Untitled Project';
+  // Dependency/state logic: a button that cannot work in the current
+  // state is disabled with a tooltip saying what is needed first.
+  const hasTest = Boolean(currentTest);
+  const hasSteps = flat.length > 0;
+  const saveHint = !hasTest ? 'Create or open a test first' : 'Save this test';
+  const paletteHint = !hasTest ? 'Create or open a test first' : 'Add a step from the palette';
+  const builderHint = !hasTest
+    ? 'Create or open a test first'
+    : !orgConnected
+      ? 'Connect an org first (Connections)'
+      : 'Record steps in your org';
+  const runHint = running
+    ? 'A run is already in progress'
+    : !hasTest
+      ? 'Create or open a test first'
+      : !hasSteps
+        ? 'Add at least one step first'
+        : !orgConnected
+          ? 'Connect an org first (Connections)'
+          : 'Run this test';
+  const visibleTree = (() => {
+    const filterNodes = (nodes: ProjectTreeNode[]): ProjectTreeNode[] =>
+      nodes.flatMap((node) => {
+        const children = node.children ? filterNodes(node.children) : undefined;
+        const matches = !treeSearch || node.label.toLowerCase().includes(treeSearch.toLowerCase());
+        if (matches || (children && children.length > 0)) {
+          return [{ ...node, ...(children ? { children } : {}) }];
+        }
+        return [];
+      });
+    const searched = filterNodes(projectTree);
+    return treeTab === 'recent' ? searched.slice(0, 10) : searched;
+  })();
   const recentTests = (() => {
     const found: ProjectTreeNode[] = [];
     const walk = (nodes: ProjectTreeNode[]) => {
@@ -1437,19 +1692,19 @@ export default function App() {
           <button className="btn secondary" onClick={() => void openProject()}>
             <Icon d={I.files} size={14} /> Open
           </button>
-          <button className="btn secondary" onClick={() => void saveProject()}>
+          <button className="btn secondary" onClick={() => void saveProject()} disabled={!hasTest} title={saveHint}>
             <Icon d={I.check} size={14} /> Save
           </button>
           <button className="btn secondary" onClick={() => setConnectionsOpen(true)}>
             <Icon d={I.cloud} size={14} /> Connections
           </button>
-          <button className="btn secondary" onClick={() => setPaletteOpen(true)}>
+          <button className="btn secondary" onClick={() => setPaletteOpen(true)} disabled={!hasTest} title={paletteHint}>
             <Icon d={I.plus} size={14} /> Palette
           </button>
-          <button className="btn secondary" onClick={() => void openBuilder()}>
+          <button className="btn secondary" onClick={() => void openBuilder()} disabled={!hasTest || !orgConnected} title={builderHint}>
             <Icon d={I.wand} size={14} /> Step Builder
           </button>
-          <button className="btn primary" onClick={() => void runAll()} disabled={running}>
+          <button className="btn primary" onClick={() => void runAll()} disabled={running || !hasTest || !hasSteps || !orgConnected} title={runHint}>
             <Icon d={running ? I.pause : I.play} size={14} /> {running ? 'Running…' : 'Run test'}
           </button>
         </div>
@@ -1485,7 +1740,17 @@ export default function App() {
           </button>
         </nav>
 
-        {rail === 'plans' ? (
+        {rail === 'files' ? (
+          <FilesView
+            tree={projectTree}
+            root={projectRoot}
+            notice={projectNotice}
+            onOpenTest={(node) => { void openTreeTest(node); setRail('tests'); }}
+            onAction={(action, node) => void treeAction(action, node)}
+            onNewTest={newRootTest}
+            onNewFolder={newRootFolder}
+          />
+        ) : rail === 'plans' ? (
           <TestManagementView demo={query.get('demoTm') === '1'} />
         ) : rail === 'executions' ? (
           <ExecutionsView
@@ -1523,26 +1788,29 @@ export default function App() {
         <aside className="tree-pane">
           <div className="pane-head">
             <div className="tabs">
-              <button className="tab active">All Tests</button>
-              <button className="tab">Recent</button>
-              <button className="tab">Favourites</button>
+              <button className={`tab ${treeTab === 'all' ? 'active' : ''}`} onClick={() => setTreeTab('all')}>All Tests</button>
+              <button className={`tab ${treeTab === 'recent' ? 'active' : ''}`} onClick={() => setTreeTab('recent')}>Recent</button>
+              <button className={`tab ${treeTab === 'favourites' ? 'active' : ''}`} onClick={() => setTreeTab('favourites')}>Favourites</button>
             </div>
             <button className="icon-btn" aria-label="New test" onClick={() => void newRootTest()}><Icon d={I.plus} size={15} /></button>
           </div>
           <div className="search">
             <Icon d={I.search} size={14} />
-            <input placeholder="Search tests" />
+            <input placeholder="Search tests" value={treeSearch} onChange={(e) => setTreeSearch(e.target.value)} aria-label="Search tests" />
           </div>
           <div className="tree-toolbar">
             <button className="btn secondary" onClick={() => void newRootTest()}><Icon d={I.plus} size={12} /> New test</button>
             <button className="btn secondary" onClick={() => void newRootFolder()}><Icon d={I.folder} size={12} /> New folder</button>
           </div>
           {projectRoot && <div className="tree-root-note" title={projectRoot}>{projectRoot}</div>}
+          {projectNotice && <p className="hint metadata tree-notice" role="status">{projectNotice}</p>}
           <div className="tree">
-            {projectTree.length > 0 ? (
-              <TreeRows nodes={projectTree} depth={0} selected={selectedTreePath} onSelect={(node) => void openTreeTest(node)} onAction={(action, node) => void treeAction(action, node)} />
+            {treeTab === 'favourites' ? (
+              <p className="hint" style={{ padding: '0 12px' }}>No favourites yet. Star a test from Files to pin it here.</p>
+            ) : visibleTree.length > 0 ? (
+              <TreeRows nodes={visibleTree} depth={0} selected={selectedTreePath} onSelect={(node) => void openTreeTest(node)} onAction={(action, node) => void treeAction(action, node)} />
             ) : (
-              <p className="hint" style={{ padding: '0 12px' }}>No tests in the project folder yet. Create the first test case.</p>
+              <p className="hint" style={{ padding: '0 12px' }}>{treeSearch ? `No tests match “${treeSearch}”.` : 'No tests in the project folder yet. Create the first test case.'}</p>
             )}
           </div>
           <div className="tree-foot">
@@ -1573,9 +1841,9 @@ export default function App() {
               <p>Connection {currentTest.connection ?? 'not set'} · Environment Profile: {activeProfile?.name ?? 'none'}{currentPath ? ` · ${currentPath}` : ''}</p>
             </div>
             <div className="editor-tabs">
-              <button className="tab active">Step Settings</button>
-              <button className="tab">Result Assertions</button>
-              <button className="tab">Data Sources</button>
+              <button className={`tab ${editorTab === 'settings' ? 'active' : ''}`} onClick={() => setEditorTab('settings')}>Step Settings</button>
+              <button className={`tab ${editorTab === 'assertions' ? 'active' : ''}`} onClick={() => setEditorTab('assertions')}>Result Assertions</button>
+              <button className={`tab ${editorTab === 'data' ? 'active' : ''}`} onClick={() => setEditorTab('data')}>Data Sources</button>
             </div>
           </div>
 
@@ -1591,7 +1859,37 @@ export default function App() {
             </section>
           )}
 
-          {!selected ? (
+          {editorTab !== 'settings' ? (
+            <section className="editor-card">
+              <h2>{editorTab === 'assertions' ? 'Result Assertions' : 'Data Sources'}</h2>
+              {(() => {
+                const relevant = flat.filter((step) =>
+                  editorTab === 'assertions'
+                    ? step.core.type.startsWith('assert.') || step.core.type === 'api.soql' || step.core.type === 'ui.readAssert'
+                    : step.core.type.startsWith('data.'));
+                return relevant.length > 0 ? (
+                  <ul className="welcome-checklist">
+                    {relevant.map((step) => (
+                      <li key={step.id}>
+                        <button className="welcome-recent-row" onClick={() => { setSelectedId(step.id); setEditorTab('settings'); }}>
+                          {stepWording(step.core)}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="hint">
+                    {editorTab === 'assertions'
+                      ? 'No assertion steps yet. Add one from the palette (Assert category) or a SOQL step with checks.'
+                      : 'No data steps yet. Add Read CSV, Read Excel or Set Variable from the palette (Data category).'}
+                  </p>
+                );
+              })()}
+              <button className="btn secondary" onClick={() => setPaletteOpen(true)}>
+                <Icon d={I.plus} size={14} /> Add from palette
+              </button>
+            </section>
+          ) : !selected ? (
             <section className="editor-card editor-empty">
               <span className="welcome-logo small"><Icon d={I.flask} size={20} /></span>
               <h2>No steps yet</h2>
@@ -1659,7 +1957,7 @@ export default function App() {
 
         <aside
           className="checklist"
-          style={rail === 'plans' || rail === 'executions' || rail === 'settings' ? { display: 'none' } : undefined}
+          style={rail === 'plans' || rail === 'executions' || rail === 'settings' || rail === 'files' || rail === 'explorer' ? { display: 'none' } : undefined}
           onDragOver={(e) => {
             if (e.dataTransfer.types.includes('text/orgsaathi-object')) e.preventDefault();
           }}
@@ -1678,10 +1976,10 @@ export default function App() {
               <span className="checklist-sub">{flat.length > 0 ? `${passed} of ${flat.length} passed` : 'No steps yet'}</span>
             </div>
             <div className="transport small">
-              <button aria-label="Previous step"><Icon d={I.prev} size={13} /></button>
-              <button className="transport-play" onClick={() => void runAll()} aria-label="Run"><Icon d={I.play} size={13} /></button>
-              <button aria-label="Next step"><Icon d={I.next} size={13} /></button>
-              <button aria-label="Stop"><Icon d={I.stop} size={11} /></button>
+              <button aria-label="Previous step" title={hasSteps ? 'Select previous step' : 'Add a step first'} disabled={!hasSteps} onClick={() => moveStepSelection(-1)}><Icon d={I.prev} size={13} /></button>
+              <button className="transport-play" onClick={() => void runAll()} aria-label="Run" title={runHint} disabled={running || !hasTest || !hasSteps || !orgConnected}><Icon d={I.play} size={13} /></button>
+              <button aria-label="Next step" title={hasSteps ? 'Select next step' : 'Add a step first'} disabled={!hasSteps} onClick={() => moveStepSelection(1)}><Icon d={I.next} size={13} /></button>
+              <button aria-label="Stop" title={running ? 'Stop run' : 'No run in progress'} disabled={!running} onClick={() => void stopRun()}><Icon d={I.stop} size={11} /></button>
             </div>
           </div>
           <div className="progress"><span style={{ width: `${flat.length > 0 ? (passed / flat.length) * 100 : 0}%` }} /></div>
@@ -1697,7 +1995,7 @@ export default function App() {
               </div>
             )}
             <StepRows steps={steps} depth={0} selectedId={selected?.id ?? ''} onSelect={(s) => setSelectedId(s.id)} />
-            <button className="add-step" onClick={() => setPaletteOpen(true)}>
+            <button className="add-step" onClick={() => setPaletteOpen(true)} disabled={!hasTest} title={paletteHint}>
               <Icon d={I.plus} size={13} /> Add Step
             </button>
           </div>
@@ -1724,12 +2022,17 @@ export default function App() {
         <span className="status-item ai"><Icon d={I.sparkle} size={13} /> AI Assistant</span>
       </footer>
 
+      {nameDialog && <NameDialog key={nameDialog.id} dialog={nameDialog} onClose={(id) => setNameDialog((cur) => (cur && cur.id === id ? null : cur))} />}
       {builderOpen && (
         <StepBuilderPanel
           draft={captureDraft}
           metadataNote={captureMetadataNote}
           onClose={closeBuilder}
           onAdd={addCaptureDraft}
+          onPrevStep={() => moveStepSelection(-1)}
+          onNextStep={() => moveStepSelection(1)}
+          onRun={() => void runAll()}
+          onStop={() => { void stopRun(); closeBuilder(); }}
         />
       )}
       {paletteOpen && (
@@ -1756,7 +2059,7 @@ export default function App() {
       )}
       {aiOpen && (
         <AiAssistantPanel
-          metadata={metadata.length > 0 ? toOrgMetadata(metadata) : leadMetadata}
+          metadata={toOrgMetadata(metadata)}
           connection={currentTest?.connection ?? settings.defaultConnectionName}
           demo={query.get('demoAi') === '1'}
           onClose={() => setAiOpen(false)}
