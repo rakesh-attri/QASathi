@@ -47,6 +47,39 @@ interface MetadataPayload {
   objects: MetadataObjectPayload[];
 }
 
+
+interface RunStepResult {
+  stepId: string;
+  path: string;
+  type: string;
+  label: string;
+  status: 'passed' | 'failed' | 'skipped';
+  durationMs: number;
+  error?: string;
+  explanation?: string;
+  screenshot?: string;
+  screenshotDataUrl?: string;
+}
+
+interface RunRecord {
+  id: string;
+  testName: string;
+  status: 'passed' | 'failed' | 'aborted';
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  summary: { total: number; passed: number; failed: number; skipped: number };
+  results: RunStepResult[];
+  instanceUrl?: string;
+}
+
+type RunEvent =
+  | { type: 'started'; runId: string; testName: string; totalSteps: number }
+  | { type: 'step'; runId: string; result: RunStepResult }
+  | { type: 'paused'; runId: string; reason: 'error' | 'breakpoint'; result: RunStepResult }
+  | { type: 'finished'; runId: string; record: RunRecord }
+  | { type: 'failed'; runId: string; error: string };
+
 interface OrgSaathiBridge {
   getAppInfo(): Promise<{ name: string; version: string; platform: string }>;
   salesforceConnect(options: {
@@ -71,6 +104,16 @@ interface OrgSaathiBridge {
   onCaptureSnapshot(callback: (snapshot: unknown) => void): () => void;
   testManagementLoad(): Promise<IpcResult<unknown>>;
   testManagementSave(state: unknown): Promise<IpcResult<{ saved: boolean }>>;
+  runnerStart(request: {
+    testCase: unknown;
+    pauseOnError?: boolean;
+    breakpointStepIds?: string[];
+  }): Promise<IpcResult<RunRecord>>;
+  runnerAbort(): Promise<IpcResult<{ aborted: boolean }>>;
+  runnerDecide(decision: 'continue' | 'abort'): Promise<IpcResult<{ decided: boolean }>>;
+  runnerHistory(): Promise<IpcResult<RunRecord[]>>;
+  runnerExportReport(runId: string): Promise<IpcResult<{ path: string } | null>>;
+  onRunEvent(callback: (event: RunEvent) => void): () => void;
 }
 
 interface Window {

@@ -1,6 +1,7 @@
 import {
   SalesforceRestClient,
   buildAuthorizationUrl,
+  buildFrontDoorUrl,
   deriveCodeChallenge,
   exchangeAuthorizationCode,
   generateCodeVerifier,
@@ -174,6 +175,27 @@ export class SalesforceService {
   /** Connected org base URL, or undefined when signed out. */
   instanceUrl(): string | undefined {
     return this.#connection?.instanceUrl;
+  }
+
+  /**
+   * Session for the Runner: instance URL, access token (API driver) and
+   * front-door URL (Playwright UI driver). Main-process only — callers
+   * must never log these values or send them to the renderer.
+   */
+  async runnerSession(): Promise<{
+    instanceUrl: string;
+    accessToken: string;
+    frontDoorUrl: string;
+  } | null> {
+    if (!this.#connection) return null;
+    const client = await this.#restClient();
+    void client;
+    if (!this.#accessToken) return null;
+    return {
+      instanceUrl: this.#connection.instanceUrl,
+      accessToken: this.#accessToken,
+      frontDoorUrl: buildFrontDoorUrl(this.#connection.instanceUrl, this.#accessToken),
+    };
   }
 
   async describeObject(objectApiName: string): Promise<ObjectDescribe> {

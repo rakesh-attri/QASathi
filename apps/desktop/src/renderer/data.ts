@@ -8,7 +8,7 @@ import type { StepTypeDefinition } from '@orgsaathi/palette';
 import type { DraftResult, OrgMetadata } from '@orgsaathi/capture';
 import bundledTestCase from './create-and-convert-lead.testcase.json';
 
-export type StepStatus = 'passed' | 'pending' | 'running';
+export type StepStatus = 'passed' | 'pending' | 'running' | 'failed' | 'skipped';
 
 /** A core step plus the run state Studio shows in the checklist. */
 export interface UiStep {

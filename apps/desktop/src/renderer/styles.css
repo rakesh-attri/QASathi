@@ -202,6 +202,8 @@ input, select { font: inherit; }
 .status.passed { background: var(--success); color: #fff; }
 .status.pending { border: 2px solid #9db8b3; }
 .status.running { border: 2px solid var(--primary); border-top-color: transparent; animation: spin 700ms linear infinite; }
+.status.failed { background: #b42318; color: #fff; font-size: 11px; }
+.status.skipped { border: 2px solid #d8e2e0; color: #52635f; font-size: 11px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .add-step {

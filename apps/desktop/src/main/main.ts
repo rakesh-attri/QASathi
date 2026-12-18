@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { registerServiceIpc } from './ipc';
+import { initAutoUpdate } from './services/update-service';
 
 const isDev = process.env.ORGSAATHI_DEV === '1';
 const captureDemo = process.env.ORGSAATHI_CAPTURE_DEMO === '1';
@@ -100,6 +101,15 @@ function createWindow(): BrowserWindow {
     if (process.env.ORGSAATHI_OPEN_PALETTE === '1') query.palette = '1';
     if (process.env.ORGSAATHI_OPEN_CONNECTIONS === '1') query.connections = '1';
     if (process.env.ORGSAATHI_OPEN_EXPLORER === '1') query.explorer = '1';
+    if (process.env.ORGSAATHI_OPEN_AI === '1') query.ai = '1';
+    if (process.env.ORGSAATHI_DEMO_AI === '1') {
+      query.ai = '1';
+      query.demoAi = '1';
+    }
+    if (process.env.ORGSAATHI_DEMO_RUN === '1') {
+      query.executions = '1';
+      query.demoRun = '1';
+    }
     if (process.env.ORGSAATHI_DEMO_TM === '1') {
       query.plans = '1';
       query.demoTm = '1';
@@ -192,6 +202,7 @@ ipcMain.on('capture:snapshot', (_event, snapshot: { label?: string }) => {
 
 void app.whenReady().then(() => {
   registerServiceIpc();
+  initAutoUpdate();
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

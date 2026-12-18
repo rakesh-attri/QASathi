@@ -29,6 +29,8 @@ import {
   type UiStep,
 } from './data';
 import TestManagementView from './TestManagementView';
+import ExecutionsView from './ExecutionsView';
+import AiAssistantPanel from './AiAssistantPanel';
 
 /* ---------- small inline icons (original, stroke style) ---------- */
 const I = {
@@ -134,6 +136,10 @@ function StepRows({ steps, depth, selectedId, onSelect }: {
           >
             {s.status === 'passed' ? (
               <span className="status passed"><Icon d={I.check} size={11} /></span>
+            ) : s.status === 'failed' ? (
+              <span className="status failed">✕</span>
+            ) : s.status === 'skipped' ? (
+              <span className="status skipped">–</span>
             ) : s.status === 'running' ? (
               <span className="status running" />
             ) : (
@@ -627,7 +633,7 @@ function OrgExplorer({ metadata, status, onRefresh, onAddApiCreate }: {
 export default function App() {
   const query = new URLSearchParams(window.location.search);
   const [rail, setRail] = useState(() =>
-    query.get('plans') === '1' ? 'plans' : query.get('explorer') === '1' ? 'explorer' : 'tests',
+    query.get('plans') === '1' ? 'plans' : query.get('explorer') === '1' ? 'explorer' : query.get('executions') === '1' ? 'executions' : 'tests',
   );
   const [testId, setTestId] = useState('lead-convert');
   const [steps, setSteps] = useState<UiStep[]>(initialSteps);
@@ -637,6 +643,7 @@ export default function App() {
   const [builderOpen, setBuilderOpen] = useState(() => query.get('builder') === '1');
   const [paletteOpen, setPaletteOpen] = useState(() => query.get('palette') === '1');
   const [connectionsOpen, setConnectionsOpen] = useState(() => query.get('connections') === '1');
+  const [aiOpen, setAiOpen] = useState(() => query.get('ai') === '1');
   const [connections, setConnections] = useState<Connection[]>(initialConnections);
   const [running, setRunning] = useState(false);
   const [currentTest, setCurrentTest] = useState<TestCase>(testCase);
@@ -649,6 +656,11 @@ export default function App() {
   const [metadata, setMetadata] = useState<MetadataObjectPayload[]>([]);
   const [metadataStatus, setMetadataStatus] = useState<MetadataStatus | null>(null);
   const [captureMetadataNote, setCaptureMetadataNote] = useState('');
+  const [runHistory, setRunHistory] = useState<RunRecord[]>([]);
+  const [liveResults, setLiveResults] = useState<RunStepResult[]>([]);
+  const [pausedRun, setPausedRun] = useState<{ reason: 'error' | 'breakpoint'; result: RunStepResult } | null>(null);
+  const [pauseOnError, setPauseOnError] = useState(true);
+  const [runNotice, setRunNotice] = useState('');
 
   useEffect(() => {
     if (!window.orgsaathi) return;
@@ -669,6 +681,51 @@ export default function App() {
       cancelled = true;
       offProgress();
     };
+  }, []);
+
+  useEffect(() => {
+    if (!window.orgsaathi) return;
+    void window.orgsaathi.runnerHistory().then((result) => {
+      if (result.ok) setRunHistory(result.value);
+    });
+    return window.orgsaathi.onRunEvent((event) => {
+      if (event.type === 'started') {
+        setRunning(true);
+        setLiveResults([]);
+        setPausedRun(null);
+        setRunNotice(`Running ${event.testName} (${event.totalSteps} steps)…`);
+        setSteps((cur) => {
+          const reset = (list: UiStep[]): UiStep[] =>
+            list.map((s) => ({ ...s, status: 'pending' as const, ...(s.children ? { children: reset(s.children) } : {}) }));
+          return reset(cur);
+        });
+      } else if (event.type === 'step') {
+        setLiveResults((cur) => [...cur, event.result]);
+        setSteps((cur) => {
+          const apply = (list: UiStep[]): UiStep[] =>
+            list.map((s) => ({
+              ...s,
+              status: s.id === event.result.stepId ? event.result.status : s.status,
+              ...(s.children ? { children: apply(s.children) } : {}),
+            }));
+          return apply(cur);
+        });
+      } else if (event.type === 'paused') {
+        setPausedRun({ reason: event.reason, result: event.result });
+        setRail('executions');
+      } else if (event.type === 'finished') {
+        setRunning(false);
+        setPausedRun(null);
+        setRunHistory((cur) => [event.record, ...cur.filter((r) => r.id !== event.record.id)]);
+        setRunNotice(
+          `Run ${event.record.status}: ${event.record.summary.passed}/${event.record.summary.total} steps passed.`,
+        );
+      } else if (event.type === 'failed') {
+        setRunning(false);
+        setPausedRun(null);
+        setRunNotice(event.error);
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -767,24 +824,48 @@ export default function App() {
   const flat = useMemo(() => flatten(steps), [steps]);
   const passed = flat.filter((s) => s.status === 'passed').length;
 
-  const runAll = () => {
+  const runAll = async () => {
     if (running) return;
-    setRunning(true);
-    const pending = flat.filter((s) => s.status !== 'passed').map((s) => s.id);
-    const mark = (ids: string[], status: UiStep['status'], list: UiStep[]): UiStep[] =>
-      list.map((s) => ({
-        ...s,
-        status: ids.includes(s.id) ? status : s.status,
-        ...(s.children ? { children: mark(ids, status, s.children) } : {}),
-      }));
-    pending.forEach((id, i) => {
-      window.setTimeout(() => setSteps((cur) => mark([id], 'running', cur)), i * 650);
-      window.setTimeout(() => {
-        setSteps((cur) => mark([id], 'passed', cur));
-        if (i === pending.length - 1) setRunning(false);
-      }, i * 650 + 600);
+    if (!window.orgsaathi) {
+      setRunNotice('Running tests needs the desktop app and a connected org; this browser preview cannot run.');
+      setRail('executions');
+      return;
+    }
+    const status = await window.orgsaathi.salesforceStatus();
+    if (!status.ok || !status.value.connected) {
+      setRunNotice('No Salesforce org is connected. Open Connections and sign in before running a test.');
+      setRail('executions');
+      return;
+    }
+    const rebuild = (step: UiStep): CoreStep =>
+      ({
+        ...step.core,
+        ...(step.children ? { children: step.children.map(rebuild) } : {}),
+      }) as CoreStep;
+    const breakpointStepIds = flat
+      .filter((s) => (s.core as unknown as Record<string, unknown>).breakpoint === true)
+      .map((s) => s.id);
+    setRail('executions');
+    const result = await window.orgsaathi.runnerStart({
+      testCase: { ...currentTest, steps: steps.map(rebuild) },
+      pauseOnError,
+      breakpointStepIds,
     });
-    if (pending.length === 0) setRunning(false);
+    if (!result.ok) {
+      setRunning(false);
+      setRunNotice(result.error);
+    }
+  };
+
+  const decideRun = async (decision: 'continue' | 'abort') => {
+    setPausedRun(null);
+    await window.orgsaathi?.runnerDecide(decision);
+  };
+
+  const exportReport = async (runId: string) => {
+    const result = await window.orgsaathi?.runnerExportReport(runId);
+    if (result?.ok && result.value) setRunNotice(`Report saved to ${result.value.path}`);
+    else if (result && !result.ok) setRunNotice(result.error);
   };
 
   const selected = flat.find((s) => s.id === selectedId) ?? flat[0]!;
@@ -846,7 +927,7 @@ export default function App() {
           <button className="btn secondary" onClick={() => setBuilderOpen(true)}>
             <Icon d={I.wand} size={14} /> Step Builder
           </button>
-          <button className="btn primary" onClick={runAll} disabled={running}>
+          <button className="btn primary" onClick={() => void runAll()} disabled={running}>
             <Icon d={running ? I.pause : I.play} size={14} /> {running ? 'Running…' : 'Run test'}
           </button>
         </div>
@@ -862,7 +943,7 @@ export default function App() {
             </button>
           ))}
           <div className="rail-spacer" />
-          <button className="rail-item ai" onClick={() => setBuilderOpen(true)}>
+          <button className="rail-item ai" onClick={() => setAiOpen(true)}>
             <Icon d={I.sparkle} size={19} />
             <span>AI Assistant</span>
           </button>
@@ -870,6 +951,19 @@ export default function App() {
 
         {rail === 'plans' ? (
           <TestManagementView demo={query.get('demoTm') === '1'} />
+        ) : rail === 'executions' ? (
+          <ExecutionsView
+            history={runHistory}
+            liveResults={liveResults}
+            running={running}
+            paused={pausedRun}
+            pauseOnError={pauseOnError}
+            notice={runNotice}
+            onTogglePauseOnError={setPauseOnError}
+            onDecide={(decision) => void decideRun(decision)}
+            onAbort={() => void window.orgsaathi?.runnerAbort()}
+            onExport={(runId) => void exportReport(runId)}
+          />
         ) : rail === 'explorer' ? (
           <OrgExplorer
             metadata={metadata}
@@ -960,7 +1054,7 @@ export default function App() {
             <div className="editor-options">
               <label className="check-row"><input type="checkbox" defaultChecked /> Screenshot after step</label>
               <label className="check-row"><input type="checkbox" /> Skip on error</label>
-              <label className="check-row"><input type="checkbox" /> Breakpoint</label>
+              <label className="check-row"><input type="checkbox" checked={(selected.core as unknown as Record<string, unknown>).breakpoint === true} onChange={(e) => updateSelectedParam('breakpoint', e.target.checked as unknown as string)} /> Breakpoint</label>
             </div>
             <p className="hint metadata">Metadata-first identification: object and field API name are stored, never a CSS selector.</p>
           </section>
@@ -977,7 +1071,7 @@ export default function App() {
 
         <aside
           className="checklist"
-          style={rail === 'plans' ? { display: 'none' } : undefined}
+          style={rail === 'plans' || rail === 'executions' ? { display: 'none' } : undefined}
           onDragOver={(e) => {
             if (e.dataTransfer.types.includes('text/orgsaathi-object')) e.preventDefault();
           }}
@@ -997,7 +1091,7 @@ export default function App() {
             </div>
             <div className="transport small">
               <button aria-label="Previous step"><Icon d={I.prev} size={13} /></button>
-              <button className="transport-play" onClick={runAll} aria-label="Run"><Icon d={I.play} size={13} /></button>
+              <button className="transport-play" onClick={() => void runAll()} aria-label="Run"><Icon d={I.play} size={13} /></button>
               <button aria-label="Next step"><Icon d={I.next} size={13} /></button>
               <button aria-label="Stop"><Icon d={I.stop} size={11} /></button>
             </div>
@@ -1047,6 +1141,25 @@ export default function App() {
           connections={connections}
           onClose={() => setConnectionsOpen(false)}
           onAdd={(connection) => setConnections((cur) => [...cur, connection])}
+        />
+      )}
+      {aiOpen && (
+        <AiAssistantPanel
+          metadata={metadata.length > 0 ? toOrgMetadata(metadata) : leadMetadata}
+          connection={currentTest.connection ?? 'DemoEnv'}
+          demo={query.get('demoAi') === '1'}
+          onClose={() => setAiOpen(false)}
+          onAddSteps={(generated) => {
+            const added = toUiSteps({
+              formatVersion: 1,
+              name: 'AI Authoring draft',
+              steps: generated,
+            });
+            setSteps((cur) => [...cur, ...added]);
+            if (added[0]) setSelectedId(added[0].id);
+            setProjectNotice(`Added ${added.length} AI-drafted step(s) for review.`);
+            setAiOpen(false);
+          }}
         />
       )}
     </div>

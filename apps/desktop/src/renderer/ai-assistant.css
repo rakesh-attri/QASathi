@@ -1,0 +1,76 @@
+/* AI Authoring panel (AiAssistantPanel.tsx). Reuses builder/card styles. */
+
+.builder.ai-assistant {
+  width: 460px;
+}
+
+.ai-assistant .builder-head .icon-btn {
+  margin-left: auto;
+}
+
+.ai-request {
+  font: inherit;
+  resize: vertical;
+  min-height: 84px;
+  padding: 9px 11px;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--text);
+}
+
+.ai-request:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--selected);
+  outline: none;
+}
+
+.ai-provider-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 10px;
+}
+
+.ai-generate {
+  align-self: flex-start;
+  margin-top: 12px;
+}
+
+.ai-generate:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.ai-key-note {
+  color: var(--highlight);
+  font-weight: 500;
+}
+
+.ai-error {
+  color: var(--danger);
+  font-size: 12.5px;
+  margin: 12px 0 0;
+}
+
+.ai-preview {
+  margin: 4px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.ai-warnings {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--highlight);
+  border-radius: var(--radius-md);
+  background: #fdf6ec;
+  font-size: 12.5px;
+}
+
+.ai-warnings ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}

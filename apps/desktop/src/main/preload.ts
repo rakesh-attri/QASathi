@@ -58,6 +58,39 @@ export interface OpenedProject {
   testCase: unknown;
 }
 
+
+export interface RunStepResult {
+  stepId: string;
+  path: string;
+  type: string;
+  label: string;
+  status: 'passed' | 'failed' | 'skipped';
+  durationMs: number;
+  error?: string;
+  explanation?: string;
+  screenshot?: string;
+  screenshotDataUrl?: string;
+}
+
+export interface RunRecord {
+  id: string;
+  testName: string;
+  status: 'passed' | 'failed' | 'aborted';
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  summary: { total: number; passed: number; failed: number; skipped: number };
+  results: RunStepResult[];
+  instanceUrl?: string;
+}
+
+export type RunEvent =
+  | { type: 'started'; runId: string; testName: string; totalSteps: number }
+  | { type: 'step'; runId: string; result: RunStepResult }
+  | { type: 'paused'; runId: string; reason: 'error' | 'breakpoint'; result: RunStepResult }
+  | { type: 'finished'; runId: string; record: RunRecord }
+  | { type: 'failed'; runId: string; error: string };
+
 export interface OrgSaathiBridge {
   getAppInfo(): Promise<AppInfo>;
   /** Start OAuth PKCE sign-in in the system browser. No password ever reaches OrgSaathi. */
@@ -85,6 +118,17 @@ export interface OrgSaathiBridge {
   /** Test Management state, persisted as JSON in userData by main. */
   testManagementLoad(): Promise<IpcResult<unknown>>;
   testManagementSave(state: unknown): Promise<IpcResult<{ saved: boolean }>>;
+  /** Live Runner: start a run, abort, decide a pause, history, report export. */
+  runnerStart(request: {
+    testCase: unknown;
+    pauseOnError?: boolean;
+    breakpointStepIds?: string[];
+  }): Promise<IpcResult<RunRecord>>;
+  runnerAbort(): Promise<IpcResult<{ aborted: boolean }>>;
+  runnerDecide(decision: 'continue' | 'abort'): Promise<IpcResult<{ decided: boolean }>>;
+  runnerHistory(): Promise<IpcResult<RunRecord[]>>;
+  runnerExportReport(runId: string): Promise<IpcResult<{ path: string } | null>>;
+  onRunEvent(callback: (event: RunEvent) => void): () => void;
 }
 
 const bridge: OrgSaathiBridge = {
@@ -130,6 +174,23 @@ const bridge: OrgSaathiBridge = {
     ipcRenderer.invoke('test-management:save', state) as Promise<
       IpcResult<{ saved: boolean }>
     >,
+  runnerStart: (request) =>
+    ipcRenderer.invoke('runner:start', request) as Promise<IpcResult<RunRecord>>,
+  runnerAbort: () =>
+    ipcRenderer.invoke('runner:abort') as Promise<IpcResult<{ aborted: boolean }>>,
+  runnerDecide: (decision) =>
+    ipcRenderer.invoke('runner:decide', decision) as Promise<IpcResult<{ decided: boolean }>>,
+  runnerHistory: () =>
+    ipcRenderer.invoke('runner:history') as Promise<IpcResult<RunRecord[]>>,
+  runnerExportReport: (runId) =>
+    ipcRenderer.invoke('runner:export-report', runId) as Promise<
+      IpcResult<{ path: string } | null>
+    >,
+  onRunEvent: (callback: (event: RunEvent) => void) => {
+    const listener = (_event: unknown, runEvent: RunEvent) => callback(runEvent);
+    ipcRenderer.on('runner:event', listener);
+    return () => ipcRenderer.removeListener('runner:event', listener);
+  },
 };
 
 contextBridge.exposeInMainWorld('orgsaathi', bridge);

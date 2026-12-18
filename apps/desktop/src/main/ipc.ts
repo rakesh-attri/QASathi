@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import type { TestCase } from '@orgsaathi/core';
 import { ProjectService } from './services/project-service';
 import { registerTestManagementIpc } from './test-management-ipc';
+import { registerRunnerIpc } from './runner-ipc';
 import { demoMetadataObjects } from './services/demo-metadata';
 import { MetadataService, type MetadataStorage } from './services/metadata-service';
 import {
@@ -180,4 +181,5 @@ export function registerServiceIpc(): void {
     toResult(() => project.save(testCase, path)),
   );
   registerTestManagementIpc();
+  registerRunnerIpc(salesforce);
 }
