@@ -60,8 +60,18 @@ function findHits(
   const wantApi = apiNameHint ? apiNameKey(apiNameHint) : apiNameKey(label.replace(/\s+/g, ""));
   const hits: Hit[] = [];
   for (const object of objects) {
+    // Lightning often prefixes the object name in the UI label while the
+    // metadata label is bare: "Lead Status" on screen, "Status" in describe.
+    const objectPrefixes = [normalizeLabel(object.label), normalizeLabel(object.apiName)];
+    let strippedLabel = wantLabel;
+    for (const prefix of objectPrefixes) {
+      if (prefix && wantLabel.startsWith(prefix + " ")) {
+        strippedLabel = wantLabel.slice(prefix.length + 1);
+        break;
+      }
+    }
     for (const field of object.fields) {
-      if (normalizeLabel(field.label) === wantLabel) {
+      if (normalizeLabel(field.label) === wantLabel || normalizeLabel(field.label) === strippedLabel) {
         hits.push({ object, field, matchedBy: "label" });
       } else if (apiNameKey(field.apiName) === wantApi && wantApi.length > 1) {
         hits.push({ object, field, matchedBy: "apiName" });

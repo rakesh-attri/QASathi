@@ -155,3 +155,24 @@ test("collector script is valid JS with the expected shape", () => {
   assert.match(COLLECTOR_SCRIPT, /pageContext/);
   assert.match(COLLECTOR_SCRIPT, /componentAncestry/);
 });
+
+test("object-prefixed UI label resolves to bare metadata label", () => {
+  const metadata = {
+    objects: [
+      {
+        apiName: "Lead",
+        label: "Lead",
+        fields: [
+          { apiName: "Status", label: "Status", type: "picklist", picklistValues: ["New"] },
+          { apiName: "LastName", label: "Last Name", type: "string" },
+        ],
+      },
+    ],
+  };
+  const result = resolveField(
+    { label: "Lead Status", role: "combobox", tagName: "input", pageContext: { objectApiName: "Lead", screen: "New" } },
+    metadata,
+  );
+  assert.equal(result.status, "resolved");
+  assert.equal(result.fieldApiName, "Status");
+});
