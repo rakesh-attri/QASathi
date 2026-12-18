@@ -49,7 +49,7 @@ test("authorization URL targets sandbox with PKCE and state parameters", () => {
   assert.equal(url.searchParams.get("code_challenge"), "challenge-value");
   assert.equal(url.searchParams.get("code_challenge_method"), "S256");
   assert.equal(url.searchParams.get("state"), "state-value");
-  assert.equal(url.searchParams.get("scope"), "api refresh_token");
+  assert.equal(url.searchParams.get("scope"), "full refresh_token");
 });
 
 test("token exchange posts the authorization-code form and maps the result", async () => {
@@ -68,7 +68,7 @@ test("token exchange posts the authorization-code form and maps the result", asy
       instance_url: "https://example.my.salesforce.com/",
       id: "https://login.salesforce.com/id/00D/005",
       token_type: "Bearer",
-      scope: "api refresh_token",
+      scope: "full refresh_token",
       issued_at: "1760000000000",
     });
   };
@@ -97,7 +97,7 @@ test("token exchange posts the authorization-code form and maps the result", asy
     instanceUrl: "https://example.my.salesforce.com",
     idUrl: "https://login.salesforce.com/id/00D/005",
     tokenType: "Bearer",
-    scope: "api refresh_token",
+    scope: "full refresh_token",
     issuedAt: "1760000000000",
     signature: undefined,
   });

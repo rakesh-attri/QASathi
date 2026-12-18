@@ -71,7 +71,7 @@ test('connect builds a PKCE authorize URL and exchanges the code', async () => {
   assert.equal(authorize.searchParams.get('code_challenge_method'), 'S256');
   assert.ok(authorize.searchParams.get('code_challenge'));
   assert.equal(authorize.searchParams.get('state'), loopbackOptions.expectedState);
-  assert.equal(authorize.searchParams.get('scope'), 'api refresh_token');
+  assert.equal(authorize.searchParams.get('scope'), 'full refresh_token');
 
   assert.equal(fetchCalls.length, 1);
   assert.match(fetchCalls[0].url, /test\.salesforce\.com\/services\/oauth2\/token/);
