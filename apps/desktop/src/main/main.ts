@@ -102,7 +102,10 @@ function createWindow(): BrowserWindow {
     if (process.env.ORGSAATHI_OPEN_CONNECTIONS === '1') query.connections = '1';
     if (process.env.ORGSAATHI_OPEN_EXPLORER === '1') query.explorer = '1';
     if (process.env.ORGSAATHI_OPEN_SETTINGS === '1') query.settings = '1';
-    if (process.env.ORGSAATHI_DEMO_STUDIO === '1') {
+    if (process.env.ORGSAATHI_DEMO_STUDIO === '1' || process.env.ORGSAATHI_DEMO === '1') {
+      // Explicit demo mode only: preloads the example test/connections
+      // for screenshots. A normal launch starts on the welcome screen.
+      query.demo = '1';
       if (process.env.ORGSAATHI_OPEN_SETTINGS === '1') query.settings = '1';
       if (process.env.ORGSAATHI_OPEN_CONNECTIONS === '1') query.connections = '1';
     }

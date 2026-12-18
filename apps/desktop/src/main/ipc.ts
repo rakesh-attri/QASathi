@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { TestCase } from '@orgsaathi/core';
@@ -11,7 +11,6 @@ import { MetadataService, type MetadataStorage } from './services/metadata-servi
 import {
   SalesforceService,
   type ConnectOptions,
-  type StoredConnection,
   type TokenStorage,
 } from './services/salesforce-service';
 
@@ -28,81 +27,46 @@ function toResult<T>(run: () => Promise<T> | T): Promise<IpcResult<T>> {
 }
 
 /**
- * Refresh-token persistence backed by Electron safeStorage (OS keychain
- * encryption). When encryption is unavailable we refuse to write
- * anything: save() returns false and the service keeps the token in
- * memory only. Plaintext tokens never touch disk.
+ * Refresh-token persistence is project-scoped: the encrypted token is
+ * stored with the connection inside the project's
+ * orgsaathi.project.json (see PersonaService). The SalesforceService
+ * itself therefore keeps no global sign-in — with no project open,
+ * nothing is connected.
  */
-function createSafeTokenStorage(): TokenStorage {
-  const file = path.join(app.getPath('userData'), 'salesforce-connection.json');
+function createProjectTokenStorage(): TokenStorage {
   return {
-    load(): StoredConnection | null {
-      try {
-        if (!safeStorage.isEncryptionAvailable()) return null;
-        const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as {
-          clientId?: string;
-          environment?: StoredConnection['environment'];
-          instanceUrl?: string;
-          encryptedRefreshToken?: string;
-        };
-        if (!raw.clientId || !raw.environment || !raw.instanceUrl || !raw.encryptedRefreshToken) {
-          return null;
-        }
-        const refreshToken = safeStorage.decryptString(
-          Buffer.from(raw.encryptedRefreshToken, 'base64'),
-        );
-        return {
-          clientId: raw.clientId,
-          environment: raw.environment,
-          instanceUrl: raw.instanceUrl,
-          refreshToken,
-        };
-      } catch {
-        return null;
-      }
-    },
-    save(connection: StoredConnection): boolean {
-      if (!safeStorage.isEncryptionAvailable()) return false;
-      const encrypted = safeStorage.encryptString(connection.refreshToken);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(
-        file,
-        JSON.stringify(
-          {
-            clientId: connection.clientId,
-            environment: connection.environment,
-            instanceUrl: connection.instanceUrl,
-            encryptedRefreshToken: encrypted.toString('base64'),
-          },
-          null,
-          2,
-        ),
-        { mode: 0o600 },
-      );
-      return true;
-    },
-    clear(): void {
-      fs.rmSync(file, { force: true });
-    },
+    load: () => null,
+    // PersonaService persists the OS-encrypted token in the project
+    // file right after connect; report safe-storage only when the OS
+    // keychain encryption is actually available.
+    save: () => safeStorage.isEncryptionAvailable(),
+    clear: () => undefined,
   };
 }
 
-/** Metadata cache JSON files in userData, one per org + API version key. */
-function createMetadataStorage(): MetadataStorage {
-  const dir = path.join(app.getPath('userData'), 'metadata-cache');
-  const fileFor = (key: string) =>
-    path.join(dir, `${Buffer.from(key).toString('base64url')}.json`);
+/** Metadata cache inside the open project (.orgsaathi/metadata-cache). */
+function createMetadataStorage(projectRoot: () => string | null): MetadataStorage {
+  const fileFor = (key: string): string | null => {
+    const root = projectRoot();
+    return root
+      ? path.join(root, '.orgsaathi', 'metadata-cache', `${Buffer.from(key).toString('base64url')}.json`)
+      : null;
+  };
   return {
     load(key: string): string | null {
+      const file = fileFor(key);
+      if (!file) return null;
       try {
-        return fs.readFileSync(fileFor(key), 'utf8');
+        return fs.readFileSync(file, 'utf8');
       } catch {
         return null;
       }
     },
     save(key: string, data: string): void {
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(fileFor(key), data, { mode: 0o600 });
+      const file = fileFor(key);
+      if (!file) return;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, data, { mode: 0o600 });
     },
   };
 }
@@ -116,7 +80,7 @@ const TEST_CASE_FILTERS = [
 export function registerServiceIpc(): void {
   const salesforce = new SalesforceService({
     openExternal: (url) => shell.openExternal(url),
-    storage: createSafeTokenStorage(),
+    storage: createProjectTokenStorage(),
   });
   const project = new ProjectService({
     showOpen: async () => {
@@ -137,9 +101,10 @@ export function registerServiceIpc(): void {
     },
   });
 
+  let studioRef: ReturnType<typeof registerStudioIpc> | null = null;
   const metadata = new MetadataService({
     provider: salesforce,
-    storage: createMetadataStorage(),
+    storage: createMetadataStorage(() => studioRef?.projectRoot() ?? null),
     onProgress: (status) => {
       for (const win of BrowserWindow.getAllWindows()) {
         win.webContents.send('metadata:progress', status);
@@ -148,25 +113,42 @@ export function registerServiceIpc(): void {
   });
   if (process.env.ORGSAATHI_DEMO_METADATA === '1') {
     metadata.seedDemo(demoMetadataObjects);
-  } else if (salesforce.status().connected) {
-    // Stored sign-in from a previous run: show cached metadata at once
-    // and re-fetch in the background when it is stale.
-    metadata.autoFetch();
   }
 
   const studio = registerStudioIpc({
     salesforce,
     onPersonaActivated: () => metadata.autoFetch(),
+    onProjectOpened: (personas) => {
+      // Adopt the project's active connection sign-in, if saved, and
+      // fetch its metadata in the background.
+      const connection = personas.activeConnection();
+      if (connection) {
+        salesforce.adoptConnection(connection);
+        metadata.autoFetch();
+      }
+    },
+    onProjectClosed: () => {
+      salesforce.disconnect();
+      metadata.clear();
+    },
   });
+  studioRef = studio;
+
+  const requireProject = () => {
+    if (!studio.isOpen()) {
+      throw new Error('Open or create a project first. Connections live inside a project.');
+    }
+  };
 
   ipcMain.handle(
     'salesforce:connect',
     (_event, options: ConnectOptions & { name?: string }) =>
     toResult(async () => {
+      requireProject();
       const status = await salesforce.connect(options);
       const connection = salesforce.currentConnection();
       if (connection) {
-        studio.personas.upsert(options.name?.trim() || 'Salesforce Org', connection);
+        studio.personas()?.upsert(options.name?.trim() || 'Salesforce Org', connection);
       }
       // Metadata is the heart of capture: fetch it right after login,
       // in the background, with progress streamed to the renderer.
@@ -184,14 +166,20 @@ export function registerServiceIpc(): void {
   );
   ipcMain.handle('metadata:status', () => toResult(() => metadata.status()));
   ipcMain.handle('metadata:get', () => toResult(() => metadata.payload()));
-  ipcMain.handle('metadata:refresh', () => toResult(() => metadata.refresh()));
+  ipcMain.handle('metadata:refresh', () => toResult(() => { requireProject(); return metadata.refresh(); }));
   ipcMain.handle('salesforce:describe-object', (_event, objectApiName: string) =>
-    toResult(() => salesforce.describeObject(objectApiName)),
+    toResult(() => { requireProject(); return salesforce.describeObject(objectApiName); }),
   );
-  ipcMain.handle('project:open', () => toResult(() => project.open()));
+  ipcMain.handle('project:open', () => toResult(() => { requireProject(); return project.open(); }));
   ipcMain.handle('project:save', (_event, testCase: TestCase, path?: string) =>
-    toResult(() => project.save(testCase, path)),
+    toResult(() => { requireProject(); return project.save(testCase, path); }),
   );
-  registerTestManagementIpc();
-  registerRunnerIpc(salesforce);
+  registerTestManagementIpc({
+    load: () => studio.testManagementLoad(),
+    save: (state) => studio.testManagementSave(state),
+  });
+  registerRunnerIpc(salesforce, {
+    isProjectOpen: () => studio.isOpen(),
+    projectRoot: () => studio.projectRoot(),
+  });
 }

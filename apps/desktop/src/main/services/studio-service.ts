@@ -7,9 +7,10 @@ import type { StoredConnection } from './salesforce-service';
  * Studio completion services (P1): project test tree on disk, app
  * settings, Environment Profiles, and connection personas.
  *
- * Everything persists as JSON. Settings/profiles/personas live in
- * userData; tests live in the project folder as *.testcase.json files
- * so they stay diff-friendly in git. Persona refresh tokens are stored
+ * Everything persists as JSON inside the project folder: project
+ * metadata (name, settings, Environment Profiles, connections) lives
+ * in orgsaathi.project.json, tests are *.testcase.json files so they
+ * stay diff-friendly in git. Persona refresh tokens are stored
  * only through the injected cipher (Electron safeStorage in the app);
  * when encryption is unavailable the token is kept in memory only and
  * the persona is marked accordingly. Tokens never reach the renderer.
@@ -29,7 +30,7 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   density: 'comfortable',
   defaultEnvironment: 'sandbox',
-  defaultConnectionName: 'DemoEnv',
+  defaultConnectionName: '',
   runner: { pauseOnError: true, screenshotOnFailure: true, recordVideo: true },
 };
 
@@ -90,6 +91,23 @@ function writeJson(file: string, value: unknown): void {
   fs.renameSync(tmp, file);
 }
 
+/** Minimal JSON persistence adapter so services can live in a file or a project-file section. */
+export interface JsonStore<T> {
+  read(fallback: T): T;
+  write(value: T): void;
+}
+
+export function fileStore<T>(file: string): JsonStore<T> {
+  return {
+    read: (fallback) => readJson<T>(file, fallback),
+    write: (value) => writeJson(file, value),
+  };
+}
+
+function asStore<T>(store: string | JsonStore<T>): JsonStore<T> {
+  return typeof store === 'string' ? fileStore<T>(store) : store;
+}
+
 function slug(name: string): string {
   return (
     name
@@ -109,12 +127,12 @@ function requireName(name: string, what: string): string {
 /* ---------------- Settings ---------------- */
 
 export class SettingsService {
-  readonly #file: string;
+  readonly #store: JsonStore<Partial<AppSettings>>;
   #settings: AppSettings;
 
-  constructor(file: string) {
-    this.#file = file;
-    this.#settings = mergeSettings(readJson<Partial<AppSettings>>(file, {}));
+  constructor(store: string | JsonStore<Partial<AppSettings>>) {
+    this.#store = asStore(store);
+    this.#settings = mergeSettings(this.#store.read({}));
   }
 
   get(): AppSettings {
@@ -123,7 +141,7 @@ export class SettingsService {
 
   update(patch: Partial<AppSettings>): AppSettings {
     this.#settings = mergeSettings({ ...this.#settings, ...patch, runner: { ...this.#settings.runner, ...(patch.runner ?? {}) } });
-    writeJson(this.#file, this.#settings);
+    this.#store.write(this.#settings);
     return this.get();
   }
 }
@@ -133,7 +151,7 @@ function mergeSettings(raw: Partial<AppSettings>): AppSettings {
     density: raw.density === 'compact' ? 'compact' : 'comfortable',
     defaultEnvironment: raw.defaultEnvironment === 'production' ? 'production' : 'sandbox',
     defaultConnectionName:
-      typeof raw.defaultConnectionName === 'string' && raw.defaultConnectionName.trim()
+      typeof raw.defaultConnectionName === 'string'
         ? raw.defaultConnectionName.trim()
         : DEFAULT_SETTINGS.defaultConnectionName,
     runner: {
@@ -152,21 +170,21 @@ interface ProfilesState {
 }
 
 export class ProfilesService {
-  readonly #file: string;
+  readonly #store: JsonStore<ProfilesState>;
   #state: ProfilesState;
 
-  constructor(file: string) {
-    this.#file = file;
-    const raw = readJson<ProfilesState>(file, { profiles: [], activeId: null });
+  constructor(store: string | JsonStore<ProfilesState>) {
+    this.#store = asStore(store);
+    const raw = this.#store.read({ profiles: [], activeId: null });
     this.#state = {
       profiles: Array.isArray(raw.profiles) ? raw.profiles.map(normalizeProfile) : [],
       activeId: raw.activeId ?? null,
     };
-    if (this.#state.profiles.length === 0) {
-      this.#state.profiles = [
-        { id: 'profile-sandbox', name: 'Sandbox', connection: 'DemoEnv', variables: { TestCompany: 'Acme' } },
-      ];
-      this.#state.activeId = 'profile-sandbox';
+    // No seeded profile: a fresh install has no org connected, so the
+    // header must not claim a Sandbox/DemoEnv environment. Demo seeds
+    // live behind ORGSAATHI_DEMO_STUDIO in studio-ipc.
+    if (!this.#state.profiles.some((p) => p.id === this.#state.activeId)) {
+      this.#state.activeId = this.#state.profiles[0]?.id ?? null;
     }
   }
 
@@ -205,7 +223,7 @@ export class ProfilesService {
   }
 
   #persist(): void {
-    writeJson(this.#file, this.#state);
+    this.#store.write(this.#state);
   }
 }
 
@@ -231,16 +249,16 @@ interface PersonasState {
 }
 
 export class PersonaService {
-  readonly #file: string;
+  readonly #store: JsonStore<PersonasState>;
   readonly #cipher: TokenCipher;
   #state: PersonasState;
   /** Refresh tokens that could not be encrypted, kept for this session only. */
   #memoryTokens = new Map<string, string>();
 
-  constructor(file: string, cipher: TokenCipher) {
-    this.#file = file;
+  constructor(store: string | JsonStore<PersonasState>, cipher: TokenCipher) {
+    this.#store = asStore(store);
     this.#cipher = cipher;
-    const raw = readJson<PersonasState>(file, { personas: [], activeId: null });
+    const raw = this.#store.read({ personas: [], activeId: null });
     this.#state = {
       personas: Array.isArray(raw.personas) ? raw.personas : [],
       activeId: raw.activeId ?? null,
@@ -322,8 +340,148 @@ export class PersonaService {
     return this.list();
   }
 
+  /** Stored connection for the active persona, if a sign-in is saved. */
+  activeConnection(): StoredConnection | null {
+    if (!this.#state.activeId) return null;
+    try {
+      return this.activate(this.#state.activeId);
+    } catch {
+      return null;
+    }
+  }
+
   #persist(): void {
-    writeJson(this.#file, this.#state);
+    this.#store.write(this.#state);
+  }
+}
+
+/* ---------------- Project file + recent projects ---------------- */
+
+export const PROJECT_FILE = 'orgsaathi.project.json';
+
+export interface ProjectFileData {
+  formatVersion: 1;
+  name: string;
+  createdAt: string;
+  settings?: Partial<AppSettings>;
+  profiles?: ProfilesState;
+  connections?: PersonasState;
+  testManagement?: unknown;
+}
+
+export interface RecentProject {
+  name: string;
+  path: string;
+  lastOpenedAt: string;
+}
+
+/**
+ * One OrgSaathi project: a folder containing orgsaathi.project.json
+ * (name, settings, Environment Profiles, connections, Test
+ * Management state) plus *.testcase.json test files. Connections are
+ * created inside a project, after the project exists.
+ */
+export class ProjectStore {
+  readonly root: string;
+  readonly file: string;
+  #data: ProjectFileData;
+
+  private constructor(root: string, data: ProjectFileData) {
+    this.root = root;
+    this.file = path.join(root, PROJECT_FILE);
+    this.#data = data;
+  }
+
+  static exists(folder: string): boolean {
+    return fs.existsSync(path.join(folder, PROJECT_FILE));
+  }
+
+  static create(folder: string, name: string): ProjectStore {
+    const cleanName = requireName(name, 'project');
+    if (ProjectStore.exists(folder)) {
+      throw new Error('That folder already contains an OrgSaathi project. Open it instead.');
+    }
+    fs.mkdirSync(folder, { recursive: true });
+    const store = new ProjectStore(folder, {
+      formatVersion: 1,
+      name: cleanName,
+      createdAt: new Date().toISOString(),
+    });
+    store.#persist();
+    return store;
+  }
+
+  static open(folder: string): ProjectStore {
+    const file = path.join(folder, PROJECT_FILE);
+    if (!fs.existsSync(file)) {
+      throw new Error('That folder is not an OrgSaathi project (no orgsaathi.project.json). Create a project there first.');
+    }
+    let data: ProjectFileData;
+    try {
+      data = JSON.parse(fs.readFileSync(file, 'utf8')) as ProjectFileData;
+    } catch {
+      throw new Error('orgsaathi.project.json could not be read; the file may be corrupt.');
+    }
+    if (!data.name) data.name = path.basename(folder);
+    return new ProjectStore(folder, data);
+  }
+
+  get name(): string {
+    return this.#data.name;
+  }
+
+  rename(name: string): string {
+    this.#data.name = requireName(name, 'project');
+    this.#persist();
+    return this.#data.name;
+  }
+
+  /** JsonStore view of one section of the project file. */
+  section<T>(key: 'settings' | 'profiles' | 'connections' | 'testManagement'): JsonStore<T> {
+    return {
+      read: (fallback) => (this.#data[key] as T | undefined) ?? fallback,
+      write: (value) => {
+        this.#data = { ...this.#data, [key]: value };
+        this.#persist();
+      },
+    };
+  }
+
+  #persist(): void {
+    writeJson(this.file, this.#data);
+  }
+}
+
+/** App-level registry of recently opened projects (paths only). */
+export class RecentProjectsService {
+  readonly #file: string;
+  #recents: RecentProject[];
+
+  constructor(file: string) {
+    this.#file = file;
+    const raw = readJson<RecentProject[]>(file, []);
+    this.#recents = Array.isArray(raw)
+      ? raw.filter((r) => r && typeof r.path === 'string' && typeof r.name === 'string')
+      : [];
+  }
+
+  list(): RecentProject[] {
+    return structuredClone(this.#recents);
+  }
+
+  touch(name: string, projectPath: string): RecentProject[] {
+    this.#recents = [
+      { name, path: projectPath, lastOpenedAt: new Date().toISOString() },
+      ...this.#recents.filter((r) => r.path !== projectPath),
+    ].slice(0, 12);
+    writeJson(this.#file, this.#recents);
+    return this.list();
+  }
+
+  remove(projectPath: string): RecentProject[] {
+    this.#recents = this.#recents.filter((r) => r.path !== projectPath);
+    writeJson(this.#file, this.#recents);
+    return this.list();
   }
 }
 
@@ -403,13 +561,22 @@ export class ProjectTreeService {
 
   createTest(folderRel: string, name: string, connection: string): ProjectTreeNode[] {
     const cleanName = requireName(name, 'test case');
+    const cleanConnection = connection.trim();
     const testCase: TestCase = {
       formatVersion: 1,
       name: cleanName,
-      connection: connection || 'DemoEnv',
-      steps: [
-        { id: 'step-1', type: 'salesforce.connect', connection: connection || 'DemoEnv' },
-      ] as TestCase['steps'],
+      ...(cleanConnection ? { connection: cleanConnection } : {}),
+      // The format requires at least one step; without a connection
+      // yet, start with guidance instead of inventing a connection.
+      steps: (cleanConnection
+        ? [{ id: 'step-1', type: 'salesforce.connect', connection: cleanConnection }]
+        : [
+            {
+              id: 'step-1',
+              type: 'utility.comment',
+              text: 'Connect your org, then record steps with the Step Builder.',
+            },
+          ]) as TestCase['steps'],
     };
     const validation = validateTestCase(testCase);
     if (!validation.valid || !validation.value) {

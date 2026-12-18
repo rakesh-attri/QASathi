@@ -22,7 +22,15 @@ npm run build        # Vite renderer build + main/preload compile
 
 ```bash
 npm run build
-ORGSAATHI_SCREENSHOT=$PWD/screenshots/studio.png \
+# Projects home (fresh profile, no project open, no demo data):
+ORGSAATHI_SCREENSHOT=$PWD/screenshots/projects-home.png \
+  xvfb-run -a electron . --no-sandbox
+# Inside a new empty project:
+ORGSAATHI_PROJECT_DIR=/tmp/my-project \
+ORGSAATHI_SCREENSHOT=$PWD/screenshots/inside-project.png \
+  xvfb-run -a electron . --no-sandbox
+# Studio with the example test — demo data is opt-in only:
+ORGSAATHI_DEMO_STUDIO=1 ORGSAATHI_SCREENSHOT=$PWD/screenshots/studio.png \
   xvfb-run -a electron . --no-sandbox
 ORGSAATHI_OPEN_BUILDER=1 \
 ORGSAATHI_SCREENSHOT=$PWD/screenshots/step-builder.png \

@@ -18,14 +18,6 @@ export interface UiStep {
   children?: UiStep[];
 }
 
-export interface TreeNode {
-  id: string;
-  label: string;
-  kind: 'folder' | 'test';
-  children?: TreeNode[];
-  badge?: string;
-}
-
 export interface Connection {
   id: string;
   name: string;
@@ -35,13 +27,15 @@ export interface Connection {
 }
 
 /**
- * The bundled example test case (a copy of
+ * Demo-only example test case (a copy of
  * examples/create-and-convert-lead/create-and-convert-lead.testcase.json),
- * parsed and checked by the real core validator at startup.
+ * parsed and checked by the real core validator at startup. It is shown
+ * only when an explicit demo flag is set (ORGSAATHI_DEMO_STUDIO=1);
+ * a normal first launch starts with no test open.
  */
-export const validation: ValidationResult = validateTestCase(bundledTestCase);
+export const demoValidation: ValidationResult = validateTestCase(bundledTestCase);
 
-export const testCase: TestCase = validation.value ?? {
+export const demoTestCase: TestCase = demoValidation.value ?? {
   formatVersion: 1,
   name: 'Untitled test',
   steps: [],
@@ -60,7 +54,7 @@ function toUiStep(step: CoreStep, fallbackId: string): UiStep {
   };
 }
 
-export const initialSteps: UiStep[] = testCase.steps.map((step, i) =>
+export const demoInitialSteps: UiStep[] = demoTestCase.steps.map((step, i) =>
   toUiStep(step, `step-${i + 1}`),
 );
 
@@ -73,50 +67,14 @@ export function countSteps(steps: UiStep[]): number {
   return steps.reduce((n, s) => n + 1 + (s.children ? countSteps(s.children) : 0), 0);
 }
 
-export const testTree: TreeNode[] = [
-  {
-    id: 'sales',
-    label: 'Sales',
-    kind: 'folder',
-    children: [
-      {
-        id: 'lead-convert',
-        label: testCase.name,
-        kind: 'test',
-        badge: String(countSteps(initialSteps)),
-      },
-      { id: 'opp-stage', label: 'Opportunity Stage Path', kind: 'test', badge: '9' },
-      { id: 'quote-approval', label: 'Quote Approval Flow', kind: 'test', badge: '14' },
-    ],
-  },
-  {
-    id: 'service',
-    label: 'Service',
-    kind: 'folder',
-    children: [
-      { id: 'case-escalation', label: 'Case Escalation Rules', kind: 'test', badge: '7' },
-      { id: 'knowledge', label: 'Knowledge Article Publish', kind: 'test', badge: '6' },
-    ],
-  },
-  {
-    id: 'api',
-    label: 'API and Data',
-    kind: 'folder',
-    children: [
-      { id: 'seed-accounts', label: 'Seed Test Accounts', kind: 'test', badge: '4' },
-      { id: 'cleanup', label: 'Cleanup Test Data', kind: 'test', badge: '3' },
-    ],
-  },
-];
-
-export const initialConnections: Connection[] = [
+export const demoConnections: Connection[] = [
   { id: 'conn-demo', name: 'DemoEnv', environment: 'Sandbox', status: 'Connected' },
   { id: 'conn-qa', name: 'QA Org', environment: 'Sandbox', status: 'Not connected' },
 ];
 
 /** Sensible starter values for a draft step created from the palette. */
 const PARAM_DEFAULTS: Record<string, unknown> = {
-  connection: 'DemoEnv',
+  connection: '',
   object: 'Lead',
   field: 'Status',
   screen: 'New',
@@ -130,7 +88,7 @@ const PARAM_DEFAULTS: Record<string, unknown> = {
   expectedMessage: 'Lead was created.',
   query: "SELECT Id, Status FROM Lead WHERE Id = '{LeadId}'",
   recordId: '{LeadId}',
-  fields: { LastName: 'Sharma', Company: 'Acme' },
+  fields: {},
   assert: [{ field: 'Status', equals: 'New' }],
   condition: "{LeadStatus} equals 'New'",
   expression: '{LeadStatus}',

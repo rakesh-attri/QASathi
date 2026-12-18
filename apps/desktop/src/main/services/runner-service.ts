@@ -74,7 +74,7 @@ export interface RunnerServiceDeps {
   /** Connected Salesforce session, or null when signed out. */
   session: () => Promise<RunnerSession | null>;
   /** Directory for run history JSON and failure screenshots. */
-  runsDir: string;
+  runsDir: string | (() => string);
   onEvent: (event: RunEvent) => void;
   /** Injectable for tests; defaults to Playwright + Salesforce drivers. */
   createDrivers?: (
@@ -118,13 +118,19 @@ export class RunnerService {
     this.#deps = deps;
   }
 
+  #runsDir(): string {
+    return typeof this.#deps.runsDir === 'function'
+      ? this.#deps.runsDir()
+      : this.#deps.runsDir;
+  }
+
   get running(): boolean {
     return this.#activeRunId !== null;
   }
 
   history(): RunRecord[] {
     try {
-      const raw = fs.readFileSync(path.join(this.#deps.runsDir, HISTORY_FILE), 'utf8');
+      const raw = fs.readFileSync(path.join(this.#runsDir(), HISTORY_FILE), 'utf8');
       const parsed = JSON.parse(raw) as unknown;
       return Array.isArray(parsed) ? (parsed as RunRecord[]) : [];
     } catch {
@@ -188,7 +194,7 @@ export class RunnerService {
     const runId = `run-${Date.now()}`;
     this.#activeRunId = runId;
     this.#abortRequested = false;
-    const screenshotDir = path.join(this.#deps.runsDir, runId);
+    const screenshotDir = path.join(this.#runsDir(), runId);
     fs.mkdirSync(screenshotDir, { recursive: true });
     const totalSteps = countSteps(request.testCase.steps as Array<Record<string, unknown>>);
     this.#deps.onEvent({ type: 'started', runId, testName: request.testCase.name, totalSteps });
@@ -284,9 +290,9 @@ export class RunnerService {
   }
 
   #saveHistory(records: RunRecord[]): void {
-    fs.mkdirSync(this.#deps.runsDir, { recursive: true });
+    fs.mkdirSync(this.#runsDir(), { recursive: true });
     fs.writeFileSync(
-      path.join(this.#deps.runsDir, HISTORY_FILE),
+      path.join(this.#runsDir(), HISTORY_FILE),
       JSON.stringify(records, null, 2),
       { mode: 0o600 },
     );

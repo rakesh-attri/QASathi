@@ -23,8 +23,16 @@ function toResult<T>(run: () => Promise<T> | T): Promise<IpcResult<T>> {
  * Screenshot paths in results are converted to data URLs for thumbnails
  * so the renderer never needs filesystem access.
  */
-export function registerRunnerIpc(salesforce: SalesforceService): RunnerService {
-  const runsDir = path.join(app.getPath('userData'), 'runs');
+export function registerRunnerIpc(
+  salesforce: SalesforceService,
+  project: { isProjectOpen: () => boolean; projectRoot: () => string | null },
+): RunnerService {
+  const runsDir = () => {
+    const root = project.projectRoot();
+    return root
+      ? path.join(root, '.orgsaathi', 'runs')
+      : path.join(app.getPath('userData'), 'runs');
+  };
   const runner = new RunnerService({
     session: () => salesforce.runnerSession(),
     runsDir,
@@ -39,7 +47,12 @@ export function registerRunnerIpc(salesforce: SalesforceService): RunnerService 
   }
 
   ipcMain.handle('runner:start', (_event, request: RunRequest) =>
-    toResult(async () => withScreenshotData(await runner.start(request))),
+    toResult(async () => {
+      if (!project.isProjectOpen()) {
+        throw new Error('Open or create a project first. Tests run inside a project.');
+      }
+      return withScreenshotData(await runner.start(request));
+    }),
   );
   ipcMain.handle('runner:abort', () => toResult(() => ({ aborted: runner.abort() })));
   ipcMain.handle('runner:decide', (_event, decision: 'continue' | 'abort') =>

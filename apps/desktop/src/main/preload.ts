@@ -96,6 +96,18 @@ export type RunEvent =
   | { type: 'failed'; runId: string; error: string };
 
 
+export interface RecentProject {
+  name: string;
+  path: string;
+  lastOpenedAt: string;
+}
+
+export interface WorkspaceState {
+  open: { name: string; path: string } | null;
+  recents: RecentProject[];
+  defaultProjectsDir: string;
+}
+
 export interface AppSettings {
   density: 'comfortable' | 'compact';
   defaultEnvironment: 'production' | 'sandbox';
@@ -158,7 +170,7 @@ export interface OrgSaathiBridge {
   stopCapture(): Promise<{ ok: boolean }>;
   /** Subscribe to field snapshots captured in the embedded browser. */
   onCaptureSnapshot(callback: (snapshot: unknown) => void): () => void;
-  /** Test Management state, persisted as JSON in userData by main. */
+  /** Test Management state, persisted in the open project's orgsaathi.project.json. */
   testManagementLoad(): Promise<IpcResult<unknown>>;
   testManagementSave(state: unknown): Promise<IpcResult<{ saved: boolean }>>;
   /** Live Runner: start a run, abort, decide a pause, history, report export. */
@@ -175,6 +187,14 @@ export interface OrgSaathiBridge {
   runnerHistory(): Promise<IpcResult<RunRecord[]>>;
   runnerExportReport(runId: string): Promise<IpcResult<{ path: string } | null>>;
   onRunEvent(callback: (event: RunEvent) => void): () => void;
+  /** Project-first workspace: no project open means Projects home. */
+  workspaceState(): Promise<IpcResult<WorkspaceState>>;
+  workspaceCreate(options: { name: string; folder?: string }): Promise<IpcResult<WorkspaceState>>;
+  workspaceOpen(folder?: string): Promise<IpcResult<WorkspaceState>>;
+  workspaceClose(): Promise<IpcResult<WorkspaceState>>;
+  workspaceRename(name: string): Promise<IpcResult<WorkspaceState>>;
+  workspaceRemoveRecent(path: string): Promise<IpcResult<WorkspaceState>>;
+  workspacePickFolder(): Promise<IpcResult<string | null>>;
   settingsGet(): Promise<IpcResult<AppSettings>>;
   settingsUpdate(patch: Partial<AppSettings>): Promise<IpcResult<AppSettings>>;
   profilesList(): Promise<IpcResult<ProfilesState>>;
@@ -253,6 +273,13 @@ const bridge: OrgSaathiBridge = {
     ipcRenderer.on('runner:event', listener);
     return () => ipcRenderer.removeListener('runner:event', listener);
   },
+  workspaceState: () => ipcRenderer.invoke('workspace:state') as Promise<IpcResult<WorkspaceState>>,
+  workspaceCreate: (options) => ipcRenderer.invoke('workspace:create', options) as Promise<IpcResult<WorkspaceState>>,
+  workspaceOpen: (folder) => ipcRenderer.invoke('workspace:open', folder) as Promise<IpcResult<WorkspaceState>>,
+  workspaceClose: () => ipcRenderer.invoke('workspace:close') as Promise<IpcResult<WorkspaceState>>,
+  workspaceRename: (name) => ipcRenderer.invoke('workspace:rename', name) as Promise<IpcResult<WorkspaceState>>,
+  workspaceRemoveRecent: (path) => ipcRenderer.invoke('workspace:remove-recent', path) as Promise<IpcResult<WorkspaceState>>,
+  workspacePickFolder: () => ipcRenderer.invoke('workspace:pick-folder') as Promise<IpcResult<string | null>>,
   settingsGet: () => ipcRenderer.invoke('settings:get') as Promise<IpcResult<AppSettings>>,
   settingsUpdate: (patch) => ipcRenderer.invoke('settings:update', patch) as Promise<IpcResult<AppSettings>>,
   profilesList: () => ipcRenderer.invoke('profiles:list') as Promise<IpcResult<ProfilesState>>,

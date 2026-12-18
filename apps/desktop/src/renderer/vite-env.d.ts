@@ -85,6 +85,18 @@ type RunEvent =
   | { type: 'failed'; runId: string; error: string };
 
 
+interface RecentProject {
+  name: string;
+  path: string;
+  lastOpenedAt: string;
+}
+
+interface WorkspaceState {
+  open: { name: string; path: string } | null;
+  recents: RecentProject[];
+  defaultProjectsDir: string;
+}
+
 interface AppSettings {
   density: 'comfortable' | 'compact';
   defaultEnvironment: 'production' | 'sandbox';
@@ -160,6 +172,14 @@ interface OrgSaathiBridge {
   runnerHistory(): Promise<IpcResult<RunRecord[]>>;
   runnerExportReport(runId: string): Promise<IpcResult<{ path: string } | null>>;
   onRunEvent(callback: (event: RunEvent) => void): () => void;
+  /** Project-first workspace: no project open means Projects home. */
+  workspaceState(): Promise<IpcResult<WorkspaceState>>;
+  workspaceCreate(options: { name: string; folder?: string }): Promise<IpcResult<WorkspaceState>>;
+  workspaceOpen(folder?: string): Promise<IpcResult<WorkspaceState>>;
+  workspaceClose(): Promise<IpcResult<WorkspaceState>>;
+  workspaceRename(name: string): Promise<IpcResult<WorkspaceState>>;
+  workspaceRemoveRecent(path: string): Promise<IpcResult<WorkspaceState>>;
+  workspacePickFolder(): Promise<IpcResult<string | null>>;
   settingsGet(): Promise<IpcResult<AppSettings>>;
   settingsUpdate(patch: Partial<AppSettings>): Promise<IpcResult<AppSettings>>;
   profilesList(): Promise<IpcResult<ProfilesState>>;

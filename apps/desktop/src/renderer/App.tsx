@@ -17,12 +17,12 @@ import {
   draftStepFromPalette,
   draftToUiStep,
   leadMetadata,
-  initialConnections,
-  initialSteps,
-  testCase,
+  demoConnections,
+  demoInitialSteps,
+  demoTestCase,
+  demoValidation,
   toOrgMetadata,
   toUiSteps,
-  validation,
   type Connection,
   type UiStep,
 } from './data';
@@ -677,26 +677,193 @@ function OrgExplorer({ metadata, status, onRefresh, onAddApiCreate }: {
   );
 }
 
+
+function WelcomeScreen({ projectName, projectRoot, recentTests, orgConnected, hasTest, hasSteps, hasRun, onCreateTest, onConnect, onOpenFile, onOpenTest }: {
+  projectName: string;
+  projectRoot: string;
+  recentTests: ProjectTreeNode[];
+  orgConnected: boolean;
+  hasTest: boolean;
+  hasSteps: boolean;
+  hasRun: boolean;
+  onCreateTest: () => void;
+  onConnect: () => void;
+  onOpenFile: () => void;
+  onOpenTest: (node: ProjectTreeNode) => void;
+}) {
+  const checklist = [
+    { label: 'Create a connection', detail: 'Connections live inside this project. Sign in with OAuth — no password is stored.', done: orgConnected },
+    { label: 'Metadata fetched', detail: 'Org metadata downloads automatically after connecting.', done: orgConnected },
+    { label: 'Create a test', detail: 'Start a test case in this project.', done: hasTest },
+    { label: 'Record with Step Builder', detail: 'Right-click fields in your org to add steps.', done: hasSteps },
+    { label: 'Run and review', detail: 'Execute the test and read plain-language results.', done: hasRun },
+  ];
+  return (
+    <main className="editor welcome">
+      <div className="welcome-hero">
+        <span className="welcome-logo"><Icon d={I.check} size={26} /></span>
+        <div>
+          <h1>Welcome to OrgSaathi</h1>
+          <p>Metadata-first Salesforce test automation. Record tests against your org, run them anywhere, and read results in plain language.</p>
+        </div>
+      </div>
+      <div className="welcome-actions">
+        <button className="btn primary welcome-cta" onClick={onCreateTest}>
+          <Icon d={I.plus} size={15} /> Create your first test
+        </button>
+        <button className="btn secondary welcome-cta" onClick={onConnect}>
+          <Icon d={I.cloud} size={15} /> Create a connection
+        </button>
+        <button className="btn ghost welcome-cta" onClick={onOpenFile}>
+          <Icon d={I.files} size={15} /> Open a test file…
+        </button>
+      </div>
+      <div className="welcome-grid">
+        <section className="editor-card welcome-card">
+          <h2>Getting started</h2>
+          <ol className="welcome-checklist">
+            {checklist.map((item, i) => (
+              <li key={item.label} className={item.done ? 'done' : ''}>
+                <span className="welcome-step">{item.done ? <Icon d={I.check} size={12} /> : i + 1}</span>
+                <span>
+                  <strong>{item.label}</strong>
+                  <span className="hint">{item.detail}</span>
+                </span>
+              </li>
+            ))}
+          </ol>
+        </section>
+        <section className="editor-card welcome-card">
+          <h2>{projectName}</h2>
+          {projectRoot && <p className="hint welcome-root" title={projectRoot}>{projectRoot}</p>}
+          {recentTests.length > 0 ? (
+            <>
+              <p className="hint">Recent tests in this project</p>
+              <div className="welcome-recent">
+                {recentTests.slice(0, 6).map((node) => (
+                  <button key={node.path} className="welcome-recent-row" onClick={() => onOpenTest(node)}>
+                    <span className="tree-flask"><Icon d={I.flask} size={14} /></span>
+                    <span className="tree-label">{node.label}</span>
+                    {node.badge && <span className="tree-badge">{node.badge}</span>}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <p className="hint">No tests yet. Your test cases are stored as JSON files in the project folder, ready to version in git.</p>
+          )}
+        </section>
+      </div>
+    </main>
+  );
+}
+
+
+function ProjectsHome({ workspace, notice, onCreate, onOpen, onRemoveRecent }: {
+  workspace: WorkspaceState | null;
+  notice: string;
+  onCreate: (name: string, folder: string) => void;
+  onOpen: (folder?: string) => void;
+  onRemoveRecent: (path: string) => void;
+}) {
+  const [name, setName] = useState('');
+  const [folder, setFolder] = useState('');
+  const recents = workspace?.recents ?? [];
+  const pickFolder = async () => {
+    const result = await window.orgsaathi?.workspacePickFolder();
+    if (result?.ok && result.value) setFolder(result.value);
+  };
+  return (
+    <main className="projects-home">
+      <div className="welcome-hero">
+        <span className="welcome-logo"><Icon d={I.check} size={26} /></span>
+        <div>
+          <h1>OrgSaathi</h1>
+          <p>Metadata-first Salesforce test automation. Open a project to create connections, record tests against your org, and run them anywhere.</p>
+        </div>
+      </div>
+      {notice && <p className="hint metadata projects-notice" role="alert">{notice}</p>}
+      <div className="welcome-grid projects-grid">
+        <section className="editor-card welcome-card">
+          <h2>Create project</h2>
+          <p className="hint">A project holds its connections, Environment Profiles, settings and tests in one folder.</p>
+          <Field label="Project name">
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="For example Sales Regression" autoFocus />
+          </Field>
+          <Field label="Project folder (optional)">
+            <span className="folder-row">
+              <input
+                value={folder}
+                onChange={(e) => setFolder(e.target.value)}
+                placeholder={workspace ? `Default: ${workspace.defaultProjectsDir}` : 'Default location'}
+              />
+              <button className="btn secondary" onClick={() => void pickFolder()}>Browse…</button>
+            </span>
+          </Field>
+          <button
+            className="btn primary welcome-cta"
+            disabled={!name.trim()}
+            onClick={() => onCreate(name.trim(), folder.trim())}
+          >
+            <Icon d={I.plus} size={15} /> Create project
+          </button>
+          <button className="btn ghost welcome-cta" onClick={() => onOpen()}>
+            <Icon d={I.files} size={15} /> Open existing project…
+          </button>
+        </section>
+        <section className="editor-card welcome-card">
+          <h2>Recent projects</h2>
+          {recents.length === 0 ? (
+            <p className="hint">No projects yet. Create your first project to get started — connections and tests are created inside it.</p>
+          ) : (
+            <div className="welcome-recent">
+              {recents.map((recent) => (
+                <div key={recent.path} className="recent-row">
+                  <button className="welcome-recent-row recent-open" onClick={() => onOpen(recent.path)}>
+                    <span className="tree-folder"><Icon d={I.folder} size={16} /></span>
+                    <span className="recent-text">
+                      <strong>{recent.name}</strong>
+                      <span className="hint">{recent.path}</span>
+                    </span>
+                  </button>
+                  <button
+                    className="icon-btn"
+                    aria-label={`Remove ${recent.name} from recent projects`}
+                    title="Remove from recent projects"
+                    onClick={() => onRemoveRecent(recent.path)}
+                  >
+                    <Icon d={I.x} size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </main>
+  );
+}
+
 export default function App() {
   const query = new URLSearchParams(window.location.search);
   const [rail, setRail] = useState(() =>
     query.get('plans') === '1' ? 'plans' : query.get('explorer') === '1' ? 'explorer' : query.get('executions') === '1' ? 'executions' : query.get('settings') === '1' ? 'settings' : 'tests',
   );
-  const [testId, setTestId] = useState('lead-convert');
-  const [steps, setSteps] = useState<UiStep[]>(initialSteps);
-  const [selectedId, setSelectedId] = useState<string>(
-    () => (flatten(initialSteps)[2] ?? initialSteps[0])!.id,
+  const demo = query.get('demo') === '1';
+  const [steps, setSteps] = useState<UiStep[]>(demo ? demoInitialSteps : []);
+  const [selectedId, setSelectedId] = useState<string>(() =>
+    demo ? (flatten(demoInitialSteps)[2] ?? demoInitialSteps[0])!.id : '',
   );
   const [builderOpen, setBuilderOpen] = useState(() => query.get('builder') === '1');
   const [paletteOpen, setPaletteOpen] = useState(() => query.get('palette') === '1');
   const [connectionsOpen, setConnectionsOpen] = useState(() => query.get('connections') === '1');
   const [aiOpen, setAiOpen] = useState(() => query.get('ai') === '1');
-  const [connections, setConnections] = useState<Connection[]>(initialConnections);
+  const [connections, setConnections] = useState<Connection[]>(demo ? demoConnections : []);
   const [running, setRunning] = useState(false);
-  const [currentTest, setCurrentTest] = useState<TestCase>(testCase);
+  const [currentTest, setCurrentTest] = useState<TestCase | null>(demo ? demoTestCase : null);
   const [currentPath, setCurrentPath] = useState<string | undefined>(undefined);
   const [projectErrors, setProjectErrors] = useState<string[]>(
-    validation.valid ? [] : validation.errors,
+    demo && !demoValidation.valid ? demoValidation.errors : [],
   );
   const [projectNotice, setProjectNotice] = useState('');
   const [captureDraft, setCaptureDraft] = useState<DraftResult | undefined>(undefined);
@@ -711,7 +878,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>({
     density: 'comfortable',
     defaultEnvironment: 'sandbox',
-    defaultConnectionName: 'DemoEnv',
+    defaultConnectionName: '',
     runner: { pauseOnError: true, screenshotOnFailure: true, recordVideo: true },
   });
   const [profiles, setProfiles] = useState<EnvironmentProfile[]>([]);
@@ -720,6 +887,9 @@ export default function App() {
   const [projectTree, setProjectTree] = useState<ProjectTreeNode[]>([]);
   const [projectRoot, setProjectRoot] = useState('');
   const [selectedTreePath, setSelectedTreePath] = useState('');
+  const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
+  const [workspaceNotice, setWorkspaceNotice] = useState('');
+  const projectOpen = Boolean(workspace?.open);
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null;
 
   useEffect(() => {
@@ -743,29 +913,78 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
+  const loadStudio = async () => {
     if (!window.orgsaathi) return;
-    void (async () => {
-      const [settingsResult, profilesResult, personasResult, treeResult] = await Promise.all([
-        window.orgsaathi!.settingsGet(),
-        window.orgsaathi!.profilesList(),
-        window.orgsaathi!.personasList(),
-        window.orgsaathi!.treeList(),
+    const [settingsResult, profilesResult, personasResult, treeResult, metadataResult, historyResult] =
+      await Promise.all([
+        window.orgsaathi.settingsGet(),
+        window.orgsaathi.profilesList(),
+        window.orgsaathi.personasList(),
+        window.orgsaathi.treeList(),
+        window.orgsaathi.metadataGet(),
+        window.orgsaathi.runnerHistory(),
       ]);
-      if (settingsResult.ok) {
-        setSettings(settingsResult.value);
-        setPauseOnError(settingsResult.value.runner.pauseOnError);
+    if (settingsResult.ok) {
+      setSettings(settingsResult.value);
+      setPauseOnError(settingsResult.value.runner.pauseOnError);
+    }
+    if (profilesResult.ok) {
+      setProfiles(profilesResult.value.profiles);
+      setActiveProfileId(profilesResult.value.activeId);
+    }
+    if (personasResult.ok) setPersonas(personasResult.value);
+    if (treeResult.ok) {
+      setProjectTree(treeResult.value.nodes);
+      setProjectRoot(treeResult.value.root);
+    }
+    if (metadataResult.ok) {
+      setMetadata(metadataResult.value.objects);
+      setMetadataStatus(metadataResult.value.status);
+    }
+    if (historyResult.ok) setRunHistory(historyResult.value);
+  };
+
+  const applyWorkspace = (result: IpcResult<WorkspaceState>) => {
+    if (!result.ok) {
+      setWorkspaceNotice(result.error);
+      return;
+    }
+    setWorkspaceNotice('');
+    setWorkspace(result.value);
+    if (result.value.open) {
+      setRail('tests');
+      if (!demo) {
+        setCurrentTest(null);
+        setSteps([]);
+        setSelectedId('');
+        setCurrentPath(undefined);
+        setConnections([]);
+        setProjectErrors([]);
+        setProjectNotice('');
       }
-      if (profilesResult.ok) {
-        setProfiles(profilesResult.value.profiles);
-        setActiveProfileId(profilesResult.value.activeId);
-      }
-      if (personasResult.ok) setPersonas(personasResult.value);
-      if (treeResult.ok) {
-        setProjectTree(treeResult.value.nodes);
-        setProjectRoot(treeResult.value.root);
-      }
-    })();
+      void loadStudio();
+    } else {
+      setCurrentTest(null);
+      setSteps([]);
+      setPersonas([]);
+      setProfiles([]);
+      setActiveProfileId(null);
+      setProjectTree([]);
+      setProjectRoot('');
+      setMetadata([]);
+      setMetadataStatus(null);
+      setRunHistory([]);
+    }
+  };
+
+  useEffect(() => {
+    if (!window.orgsaathi) {
+      setWorkspace({ open: null, recents: [], defaultProjectsDir: '' });
+      setWorkspaceNotice('Projects run in the desktop app; this browser preview cannot create or open them.');
+      return;
+    }
+    void window.orgsaathi.workspaceState().then(applyWorkspace);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const applyProfiles = (result: IpcResult<ProfilesState>) => {
@@ -840,7 +1059,6 @@ export default function App() {
 
   const openTreeTest = async (node: ProjectTreeNode) => {
     setSelectedTreePath(node.path);
-    setTestId(node.path);
     if (!window.orgsaathi) return;
     const result = await window.orgsaathi.treeRead(node.path);
     if (!result.ok) {
@@ -935,7 +1153,14 @@ export default function App() {
     }
   };
 
+  const ensureTest = () => {
+    if (!currentTest) {
+      setCurrentTest({ formatVersion: 1, name: 'Untitled test', steps: [] });
+    }
+  };
+
   const addApiCreateStep = (object: MetadataObjectPayload) => {
+    ensureTest();
     const step = apiCreateStepFromObject(object);
     setSteps((cur) => [...cur, step]);
     setSelectedId(step.id);
@@ -943,6 +1168,7 @@ export default function App() {
   };
 
   const addCaptureDraft = (value: string, passed: boolean) => {
+    ensureTest();
     if (captureDraft) {
       const step = draftToUiStep(captureDraft, value, passed);
       setSteps((cur) => [...cur, step]);
@@ -982,6 +1208,10 @@ export default function App() {
         ...step.core,
         ...(step.children ? { children: step.children.map(rebuild) } : {}),
       }) as CoreStep;
+    if (!currentTest) {
+      setProjectNotice('Create or open a test before saving.');
+      return;
+    }
     const toSave: TestCase = { ...currentTest, steps: steps.map(rebuild) };
     const result = await window.orgsaathi.projectSave(toSave, currentPath);
     if (!result.ok) {
@@ -1000,6 +1230,10 @@ export default function App() {
 
   const runAll = async () => {
     if (running) return;
+    if (!currentTest) {
+      setRunNotice('Create or open a test before running.');
+      return;
+    }
     if (!window.orgsaathi) {
       setRunNotice('Running tests needs the desktop app and a connected org; this browser preview cannot run.');
       setRail('executions');
@@ -1021,7 +1255,7 @@ export default function App() {
       .map((s) => s.id);
     setRail('executions');
     const result = await window.orgsaathi.runnerStart({
-      testCase: { ...currentTest, steps: steps.map(rebuild) },
+      testCase: { ...currentTest!, steps: steps.map(rebuild) },
       pauseOnError,
       breakpointStepIds,
       variables: activeProfile?.variables ?? {},
@@ -1045,10 +1279,27 @@ export default function App() {
     else if (result && !result.ok) setRunNotice(result.error);
   };
 
-  const selected = flat.find((s) => s.id === selectedId) ?? flat[0]!;
-  const definition = getStepType(selected.core.type);
+  const selected = flat.find((s) => s.id === selectedId) ?? flat[0];
+  const definition = selected ? getStepType(selected.core.type) : undefined;
+  const orgConnected =
+    personas.some((persona) => persona.active && persona.tokenStored !== 'none') ||
+    connections.some((connection) => connection.status === 'Connected') ||
+    (metadataStatus?.objectCount ?? 0) > 0;
+  const projectDisplayName = workspace?.open?.name ?? 'Untitled Project';
+  const recentTests = (() => {
+    const found: ProjectTreeNode[] = [];
+    const walk = (nodes: ProjectTreeNode[]) => {
+      for (const node of nodes) {
+        if (node.kind === 'test') found.push(node);
+        if (node.children) walk(node.children);
+      }
+    };
+    walk(projectTree);
+    return found;
+  })();
 
   const addFromPalette = (picked: StepTypeDefinition) => {
+    ensureTest();
     const draft = draftStepFromPalette(picked);
     setSteps((cur) => [...cur, draft]);
     setSelectedId(draft.id);
@@ -1067,11 +1318,11 @@ export default function App() {
     setSteps((cur) => apply(cur));
   };
 
-  const scalarParams = Object.entries(selected.core).filter(
+  const scalarParams = Object.entries(selected?.core ?? {}).filter(
     ([name, value]) =>
       name !== 'id' && name !== 'type' && ['string', 'number', 'boolean'].includes(typeof value),
   );
-  const complexParams = Object.entries(selected.core).filter(
+  const complexParams = Object.entries(selected?.core ?? {}).filter(
     ([name, value]) =>
       name !== 'id' && name !== 'type' && !['string', 'number', 'boolean'].includes(typeof value),
   );
@@ -1082,27 +1333,58 @@ export default function App() {
         <div className="brand">
           <span className="logo"><Icon d={I.check} size={15} /></span>
           <strong>OrgSaathi</strong>
-          <span className="brand-sub">Studio</span>
+          <span className="brand-sub">{projectOpen ? 'Studio' : 'Projects'}</span>
         </div>
+        {projectOpen && (
         <div className="header-context">
-          <span className="project">Sales Regression Suite</span>
-          <span className="header-profile">
-            <span className="dot" />
-            <select
-              aria-label="Active Environment Profile"
-              value={activeProfileId ?? ''}
-              onChange={(e) => void window.orgsaathi?.profilesSetActive(e.target.value).then(applyProfiles)}
-            >
-              {profiles.length === 0 && <option value="">No profile</option>}
-              {profiles.map((profile) => (
-                <option key={profile.id} value={profile.id}>
-                  {profile.name} · {profile.connection}
-                </option>
-              ))}
-            </select>
-          </span>
+          <input
+            key={projectDisplayName}
+            className="project project-name"
+            aria-label="Project name"
+            defaultValue={projectDisplayName}
+            size={Math.max(10, projectDisplayName.length)}
+            onBlur={(e) => {
+              const name = e.target.value.trim();
+              if (name && name !== projectDisplayName) {
+                void window.orgsaathi?.workspaceRename(name).then(applyWorkspace);
+              }
+              else e.target.value = projectDisplayName;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+            }}
+          />
+          {activeProfile ? (
+            <span className="header-profile" title={orgConnected ? 'Org connected' : 'No org connected'}>
+              <span className={`dot ${orgConnected ? '' : 'dot-off'}`} />
+              <select
+                aria-label="Active Environment Profile"
+                value={activeProfileId ?? ''}
+                onChange={(e) => void window.orgsaathi?.profilesSetActive(e.target.value).then(applyProfiles)}
+              >
+                {profiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.name} · {profile.connection}
+                  </option>
+                ))}
+              </select>
+            </span>
+          ) : (
+            <button className="env-pill env-pill-off" onClick={() => setConnectionsOpen(true)}>
+              <span className="dot dot-off" /> No connection yet
+            </button>
+          )}
         </div>
+        )}
+        {projectOpen && (
         <div className="header-actions">
+          <button
+            className="btn ghost"
+            title="Close project and return to Projects home"
+            onClick={() => void window.orgsaathi?.workspaceClose().then(applyWorkspace)}
+          >
+            <Icon d={I.folder} size={14} /> Projects
+          </button>
           <button className="btn secondary" onClick={() => void openProject()}>
             <Icon d={I.files} size={14} /> Open
           </button>
@@ -1122,8 +1404,22 @@ export default function App() {
             <Icon d={running ? I.pause : I.play} size={14} /> {running ? 'Running…' : 'Run test'}
           </button>
         </div>
+        )}
       </header>
 
+      {!projectOpen ? (
+        <ProjectsHome
+          workspace={workspace}
+          notice={workspaceNotice}
+          onCreate={(name, folder) =>
+            void window.orgsaathi?.workspaceCreate({ name, ...(folder ? { folder } : {}) }).then(applyWorkspace)
+          }
+          onOpen={(folder) => void window.orgsaathi?.workspaceOpen(folder).then(applyWorkspace)}
+          onRemoveRecent={(path) =>
+            void window.orgsaathi?.workspaceRemoveRecent(path).then(applyWorkspace)
+          }
+        />
+      ) : (
       <div className="workspace">
         <nav className="rail" aria-label="Main">
           {railItems.map((item) => (
@@ -1206,11 +1502,26 @@ export default function App() {
           </div>
         </aside>
 
+        {!currentTest ? (
+          <WelcomeScreen
+            projectName={projectDisplayName}
+            projectRoot={projectRoot}
+            recentTests={recentTests}
+            orgConnected={orgConnected}
+            hasTest={recentTests.length > 0}
+            hasSteps={steps.length > 0}
+            hasRun={runHistory.length > 0}
+            onCreateTest={() => void newRootTest()}
+            onConnect={() => setConnectionsOpen(true)}
+            onOpenFile={() => void openProject()}
+            onOpenTest={(node) => void openTreeTest(node)}
+          />
+        ) : (
         <main className="editor">
           <div className="editor-head">
             <div>
               <h1>{currentTest.name}</h1>
-              <p>Sales · Connection {currentTest.connection ?? 'DemoEnv'} · Environment Profile: {activeProfile?.name ?? 'none'}{currentPath ? ` · ${currentPath}` : ''}</p>
+              <p>Connection {currentTest.connection ?? 'not set'} · Environment Profile: {activeProfile?.name ?? 'none'}{currentPath ? ` · ${currentPath}` : ''}</p>
             </div>
             <div className="editor-tabs">
               <button className="tab active">Step Settings</button>
@@ -1231,6 +1542,21 @@ export default function App() {
             </section>
           )}
 
+          {!selected ? (
+            <section className="editor-card editor-empty">
+              <span className="welcome-logo small"><Icon d={I.flask} size={20} /></span>
+              <h2>No steps yet</h2>
+              <p className="hint">Record steps with the Step Builder by right-clicking fields in your org, or add steps from the palette.</p>
+              <div className="welcome-actions">
+                <button className="btn primary" onClick={() => setBuilderOpen(true)}>
+                  <Icon d={I.wand} size={14} /> Open Step Builder
+                </button>
+                <button className="btn secondary" onClick={() => setPaletteOpen(true)}>
+                  <Icon d={I.plus} size={14} /> Add from palette
+                </button>
+              </div>
+            </section>
+          ) : (
           <section className="editor-card">
             <div className="editor-card-head">
               <h2>{stepWording(selected.core)}</h2>
@@ -1269,6 +1595,7 @@ export default function App() {
             </div>
             <p className="hint metadata">Metadata-first identification: object and field API name are stored, never a CSS selector.</p>
           </section>
+          )}
 
           <section className="modules-strip">
             {['Runner', 'Test Management', 'Cloud Runner', 'AI Authoring', 'AI Agent Testing', 'Org Explorer'].map((m) => (
@@ -1276,6 +1603,7 @@ export default function App() {
             ))}
           </section>
         </main>
+        )}
 
           </>
         )}
@@ -1298,7 +1626,7 @@ export default function App() {
           <div className="pane-head">
             <div>
               <strong>Steps</strong>
-              <span className="checklist-sub">{passed} of {flat.length} passed</span>
+              <span className="checklist-sub">{flat.length > 0 ? `${passed} of ${flat.length} passed` : 'No steps yet'}</span>
             </div>
             <div className="transport small">
               <button aria-label="Previous step"><Icon d={I.prev} size={13} /></button>
@@ -1307,18 +1635,29 @@ export default function App() {
               <button aria-label="Stop"><Icon d={I.stop} size={11} /></button>
             </div>
           </div>
-          <div className="progress"><span style={{ width: `${(passed / flat.length) * 100}%` }} /></div>
+          <div className="progress"><span style={{ width: `${flat.length > 0 ? (passed / flat.length) * 100 : 0}%` }} /></div>
           <div className="steps">
-            <StepRows steps={steps} depth={0} selectedId={selected.id} onSelect={(s) => setSelectedId(s.id)} />
+            {steps.length === 0 && (
+              <div className="steps-empty">
+                <strong>{currentTest ? 'This test has no steps yet' : 'No test open'}</strong>
+                <p className="hint">
+                  {currentTest
+                    ? 'Add your first step from the palette, or record one with the Step Builder.'
+                    : 'Create a test, then add steps here from the palette or by recording in your org.'}
+                </p>
+              </div>
+            )}
+            <StepRows steps={steps} depth={0} selectedId={selected?.id ?? ''} onSelect={(s) => setSelectedId(s.id)} />
             <button className="add-step" onClick={() => setPaletteOpen(true)}>
               <Icon d={I.plus} size={13} /> Add Step
             </button>
           </div>
         </aside>
       </div>
+      )}
 
       <footer className="statusbar">
-        <span className="status-item"><span className="dot" /> {activeProfile ? `${activeProfile.name} · ${activeProfile.connection}` : 'No profile'}</span>
+        <span className="status-item"><span className={`dot ${projectOpen && orgConnected ? '' : 'dot-off'}`} /> {!projectOpen ? 'No project open' : orgConnected && activeProfile ? `${activeProfile.name} · ${activeProfile.connection}` : orgConnected ? 'Org connected' : 'No connection yet'}</span>
         <span className="status-item"><Icon d={I.branch} size={13} /> main</span>
         <span className="status-item">
           {projectErrors.length === 0 ? '0 problems' : `${projectErrors.length} problems`}
@@ -1369,10 +1708,11 @@ export default function App() {
       {aiOpen && (
         <AiAssistantPanel
           metadata={metadata.length > 0 ? toOrgMetadata(metadata) : leadMetadata}
-          connection={currentTest.connection ?? 'DemoEnv'}
+          connection={currentTest?.connection ?? settings.defaultConnectionName}
           demo={query.get('demoAi') === '1'}
           onClose={() => setAiOpen(false)}
           onAddSteps={(generated) => {
+            ensureTest();
             const added = toUiSteps({
               formatVersion: 1,
               name: 'AI Authoring draft',

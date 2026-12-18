@@ -1,15 +1,14 @@
-import { app, ipcMain } from 'electron';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
+import { ipcMain } from 'electron';
 
 /**
- * Test Management persistence: one JSON file in userData, written
- * atomically (temp file + rename). The domain shape is owned by
- * @orgsaathi/test-management in the renderer; main only stores bytes,
- * so no ESM domain code is needed in the CommonJS main process.
+ * Test Management persistence: stored in the open project's
+ * orgsaathi.project.json (testManagement section). The domain shape
+ * is owned by @orgsaathi/test-management in the renderer; main only
+ * stores the JSON value, so no ESM domain code is needed here.
  */
-function stateFile(): string {
-  return path.join(app.getPath('userData'), 'test-management.json');
+export interface TestManagementStore {
+  load(): unknown;
+  save(state: unknown): void;
 }
 
 const EMPTY_STATE = {
@@ -32,24 +31,15 @@ function toResult<T>(run: () => T): IpcResult<T> {
   }
 }
 
-export function registerTestManagementIpc(): void {
+export function registerTestManagementIpc(store: TestManagementStore): void {
   ipcMain.handle('test-management:load', () =>
     toResult(() => {
-      try {
-        return JSON.parse(fs.readFileSync(stateFile(), 'utf8')) as unknown;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return EMPTY_STATE;
-        throw new Error('Test Management data could not be read; the file may be corrupt.');
-      }
+      return store.load() ?? EMPTY_STATE;
     }),
   );
   ipcMain.handle('test-management:save', (_event, state: unknown) =>
     toResult(() => {
-      const file = stateFile();
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const temp = `${file}.tmp`;
-      fs.writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
-      fs.renameSync(temp, file);
+      store.save(state);
       return { saved: true };
     }),
   );
