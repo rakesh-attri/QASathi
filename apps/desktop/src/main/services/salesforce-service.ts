@@ -51,6 +51,8 @@ export interface TokenStorage {
 export interface SalesforceServiceDeps {
   openExternal: (url: string) => Promise<void>;
   storage: TokenStorage;
+  /** Called when refresh-token rotation replaces the stored connection. */
+  onConnectionChanged?: (connection: StoredConnection) => void;
   fetch?: FetchLike;
   startLoopback?: (options: {
     expectedState: string;
@@ -250,6 +252,9 @@ export class SalesforceService {
       if (tokens.refreshToken && tokens.refreshToken !== this.#connection.refreshToken) {
         this.#connection = { ...this.#connection, refreshToken: tokens.refreshToken };
         this.#persisted = this.#deps.storage.save(this.#connection);
+        // The rotated token must replace the saved sign-in, or the
+        // next launch presents a dead refresh token.
+        this.#deps.onConnectionChanged?.({ ...this.#connection });
       }
     }
     return new SalesforceRestClient({

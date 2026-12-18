@@ -155,6 +155,7 @@ interface OrgSaathiBridge {
     path?: string,
   ): Promise<IpcResult<{ path: string } | null>>;
   startCapture(url: string): Promise<{ ok: boolean }>;
+  openCaptureOrg(targetPath?: string): Promise<IpcResult<{ opened: boolean }>>;
   stopCapture(): Promise<{ ok: boolean }>;
   onCaptureSnapshot(callback: (snapshot: unknown) => void): () => void;
   testManagementLoad(): Promise<IpcResult<unknown>>;

@@ -1,4 +1,5 @@
 import { app, dialog, ipcMain, safeStorage } from 'electron';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { SalesforceService } from './services/salesforce-service';
 import {
@@ -97,6 +98,7 @@ export function registerStudioIpc(deps: {
       tree: new ProjectTreeService(store.root),
     };
     recents.touch(store.name, store.root);
+    seedConnectionFromEnv(personas);
     deps.onProjectOpened(personas);
     return state();
   };
@@ -317,4 +319,32 @@ function seedDemoConnections(store: ProjectStore): void {
     ],
     activeId: 'persona-demo',
   });
+}
+
+/**
+ * Headless/CI seeding: when ORGSAATHI_SEED_REFRESH_TOKEN_FILE points
+ * at a file containing a refresh token (with ORGSAATHI_SEED_CLIENT_ID
+ * and ORGSAATHI_SEED_INSTANCE_URL), record it as the project's active
+ * connection through the normal PersonaService path (OS-encrypted
+ * when safeStorage is available, memory-only otherwise). The token
+ * is never logged. Normal launches without these vars are unaffected.
+ */
+function seedConnectionFromEnv(personas: PersonaService): void {
+  const tokenFile = process.env.ORGSAATHI_SEED_REFRESH_TOKEN_FILE;
+  const clientId = process.env.ORGSAATHI_SEED_CLIENT_ID;
+  const instanceUrl = process.env.ORGSAATHI_SEED_INSTANCE_URL;
+  if (!tokenFile || !clientId || !instanceUrl) return;
+  try {
+    const refreshToken = fs.readFileSync(tokenFile, 'utf8').trim();
+    if (!refreshToken) return;
+    personas.upsert(process.env.ORGSAATHI_SEED_CONNECTION_NAME?.trim() || 'Seeded Org', {
+      clientId,
+      environment: process.env.ORGSAATHI_SEED_ENVIRONMENT === 'sandbox' ? 'sandbox' : 'production',
+      instanceUrl,
+      refreshToken,
+    });
+  } catch {
+    // Seeding is best-effort for headless runs; the UI connect flow
+    // remains the normal path and reports its own errors.
+  }
 }

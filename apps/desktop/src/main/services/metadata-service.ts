@@ -138,7 +138,7 @@ export class MetadataService {
   constructor(deps: MetadataServiceDeps) {
     this.#deps = deps;
     this.#apiVersion = deps.apiVersion ?? DEFAULT_SALESFORCE_API_VERSION;
-    this.#batchSize = Math.max(1, deps.batchSize ?? 5);
+    this.#batchSize = Math.max(1, deps.batchSize ?? 20);
     this.#staleAfterMs = deps.staleAfterMs ?? DEFAULT_STALE_AFTER_MS;
     this.#status = {
       phase: 'idle',

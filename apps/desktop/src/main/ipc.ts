@@ -77,10 +77,20 @@ const TEST_CASE_FILTERS = [
 ];
 
 /** Registers the Salesforce and project IPC channels. Call once at startup. */
-export function registerServiceIpc(): void {
+export function registerServiceIpc(deps?: { startCapture?: (url: string) => Promise<void> }): void {
+  let studioRef: ReturnType<typeof registerStudioIpc> | null = null;
   const salesforce = new SalesforceService({
     openExternal: (url) => shell.openExternal(url),
     storage: createProjectTokenStorage(),
+    onConnectionChanged: (connection) => {
+      const personas = studioRef?.personas();
+      const active = personas?.list().find((p) => p.active);
+      if (personas && active) personas.upsert(active.name, connection);
+      const seedFile = process.env.ORGSAATHI_SEED_REFRESH_TOKEN_FILE;
+      if (seedFile) {
+        try { fs.writeFileSync(seedFile, connection.refreshToken, { mode: 0o600 }); } catch { /* best effort */ }
+      }
+    },
   });
   const project = new ProjectService({
     showOpen: async () => {
@@ -101,7 +111,6 @@ export function registerServiceIpc(): void {
     },
   });
 
-  let studioRef: ReturnType<typeof registerStudioIpc> | null = null;
   const metadata = new MetadataService({
     provider: salesforce,
     storage: createMetadataStorage(() => studioRef?.projectRoot() ?? null),
@@ -178,6 +187,24 @@ export function registerServiceIpc(): void {
     load: () => studio.testManagementLoad(),
     save: (state) => studio.testManagementSave(state),
   });
+  ipcMain.handle('capture:open-org', (_event, targetPath?: string) =>
+    toResult(async () => {
+      requireProject();
+      const session = await salesforce.runnerSession();
+      if (!session) {
+        throw new Error('No Salesforce org is connected. Open Connections and sign in before recording.');
+      }
+      if (!deps?.startCapture) throw new Error('Step Builder is unavailable in this build.');
+      // Front-door URL bridges the OAuth session into the embedded
+      // browser; it is built and consumed in the main process only.
+      const safePath =
+        targetPath && targetPath.startsWith('/lightning/') ? targetPath : '/lightning/page/home';
+      const url = new URL(session.frontDoorUrl);
+      url.searchParams.set('retURL', safePath);
+      await deps.startCapture(url.toString());
+      return { opened: true };
+    }),
+  );
   registerRunnerIpc(salesforce, {
     isProjectOpen: () => studio.isOpen(),
     projectRoot: () => studio.projectRoot(),

@@ -193,6 +193,9 @@ function StepBuilderPanel({ draft, metadataNote, onClose, onAdd }: {
   onAdd: (value: string, passed: boolean) => void;
 }) {
   const [value, setValue] = useState(draft?.form.interaction.value || 'New');
+  useEffect(() => {
+    setValue(draft?.form.interaction.value || 'New');
+  }, [draft]);
   const [aiFields, setAiFields] = useState(false);
   const fields = ['Salutation', 'First Name', 'Last Name', 'Company', 'Email', 'Phone', 'Lead Status', 'Industry'];
   return (
@@ -1159,6 +1162,18 @@ export default function App() {
     }
   };
 
+  const openBuilder = async () => {
+    setBuilderOpen(true);
+    if (!window.orgsaathi) return;
+    const result = await window.orgsaathi.openCaptureOrg('/lightning/o/Lead/list?filterName=__Recent');
+    if (!result.ok) setProjectNotice(result.error);
+  };
+
+  const closeBuilder = () => {
+    setBuilderOpen(false);
+    void window.orgsaathi?.stopCapture();
+  };
+
   const addApiCreateStep = (object: MetadataObjectPayload) => {
     ensureTest();
     const step = apiCreateStepFromObject(object);
@@ -1171,10 +1186,41 @@ export default function App() {
     ensureTest();
     if (captureDraft) {
       const step = draftToUiStep(captureDraft, value, passed);
-      setSteps((cur) => [...cur, step]);
+      setSteps((cur) => {
+        // Captured field steps need their screen context so the runner
+        // navigates to the form first. Create the parent screen step
+        // from the capture's page structure when none exists yet, and
+        // nest later captures under it.
+        const screenStep = cur.find((s) => s.core.type === 'ui.screen');
+        if (screenStep) {
+          return cur.map((s) =>
+            s.id === screenStep.id
+              ? { ...s, children: [...(s.children ?? []), step] }
+              : s,
+          );
+        }
+        const object =
+          captureDraft.form.pageStructure.mainPage ??
+          captureDraft.resolution.object ??
+          'Lead';
+        const screen = captureDraft.form.pageStructure.screen ?? 'New';
+        const parent: UiStep = {
+          id: `screen-${Date.now()}`,
+          core: {
+            id: `screen-${Date.now()}`,
+            type: 'ui.screen',
+            object,
+            screen,
+          } as CoreStep,
+          status: 'pending',
+          children: [step],
+        };
+        return [...cur, parent];
+      });
       setSelectedId(step.id);
+      setCaptureDraft(undefined);
+      setProjectNotice('Step added. Right-click the next field in your org to keep recording, or close the Step Builder.');
     }
-    setBuilderOpen(false);
   };
 
   const openProject = async () => {
@@ -1370,8 +1416,11 @@ export default function App() {
               </select>
             </span>
           ) : (
-            <button className="env-pill env-pill-off" onClick={() => setConnectionsOpen(true)}>
-              <span className="dot dot-off" /> No connection yet
+            <button className={`env-pill ${orgConnected ? '' : 'env-pill-off'}`} onClick={() => setConnectionsOpen(true)}>
+              <span className={`dot ${orgConnected ? '' : 'dot-off'}`} />{' '}
+              {orgConnected
+                ? (personas.find((p) => p.active)?.name ?? 'Org connected')
+                : 'No connection yet'}
             </button>
           )}
         </div>
@@ -1397,7 +1446,7 @@ export default function App() {
           <button className="btn secondary" onClick={() => setPaletteOpen(true)}>
             <Icon d={I.plus} size={14} /> Palette
           </button>
-          <button className="btn secondary" onClick={() => setBuilderOpen(true)}>
+          <button className="btn secondary" onClick={() => void openBuilder()}>
             <Icon d={I.wand} size={14} /> Step Builder
           </button>
           <button className="btn primary" onClick={() => void runAll()} disabled={running}>
@@ -1548,7 +1597,7 @@ export default function App() {
               <h2>No steps yet</h2>
               <p className="hint">Record steps with the Step Builder by right-clicking fields in your org, or add steps from the palette.</p>
               <div className="welcome-actions">
-                <button className="btn primary" onClick={() => setBuilderOpen(true)}>
+                <button className="btn primary" onClick={() => void openBuilder()}>
                   <Icon d={I.wand} size={14} /> Open Step Builder
                 </button>
                 <button className="btn secondary" onClick={() => setPaletteOpen(true)}>
@@ -1679,7 +1728,7 @@ export default function App() {
         <StepBuilderPanel
           draft={captureDraft}
           metadataNote={captureMetadataNote}
-          onClose={() => setBuilderOpen(false)}
+          onClose={closeBuilder}
           onAdd={addCaptureDraft}
         />
       )}

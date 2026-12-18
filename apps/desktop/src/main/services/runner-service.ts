@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { RunReport, StepResult, TestCase } from '@orgsaathi/runner';
+import { ElectronUiDriver } from './electron-ui-driver';
 
 /**
  * Live run experience: executes the current test through the Runner
@@ -301,24 +302,20 @@ export class RunnerService {
   async #defaultDrivers(session: RunnerSession, screenshotDir: string, recordVideo = true): Promise<RunnerDrivers> {
     const driverModule = await importEsm('@orgsaathi/playwright-driver');
     const salesforceModule = await importEsm('@orgsaathi/salesforce');
-    const PlaywrightUiDriver = driverModule.PlaywrightUiDriver as new (
-      options: Record<string, unknown>,
-    ) => RunnerDrivers['ui'];
     const SalesforceApiDriver = driverModule.SalesforceApiDriver as new (
       client: unknown,
     ) => Record<string, unknown>;
     const SalesforceRestClient = salesforceModule.SalesforceRestClient as new (
       options: Record<string, unknown>,
     ) => unknown;
-    const ui = new PlaywrightUiDriver({
+    // Desktop runs use the embedded Electron browser (same engine and
+    // session handling as Step Builder capture); the CLI uses Playwright.
+    const ui = new ElectronUiDriver({
       baseUrl: session.instanceUrl,
       frontDoorUrl: session.frontDoorUrl,
       screenshotDir,
-      // Record runs unless Settings turns video off; missing ffmpeg
-      // warns on the record, never fails it.
-      ...(recordVideo ? { recordVideoDir: screenshotDir } : {}),
-      headless: false,
-    });
+    }) as unknown as RunnerDrivers['ui'];
+    if (!recordVideo) delete (ui as { videoWarning?: string }).videoWarning;
     const api = new SalesforceApiDriver(
       new SalesforceRestClient({ instanceUrl: session.instanceUrl, accessToken: session.accessToken }),
     );

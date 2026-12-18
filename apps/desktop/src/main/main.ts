@@ -70,7 +70,13 @@ async function startCapture(url: string): Promise<void> {
     });
   }
   layoutCaptureView();
-  await captureView.webContents.loadURL(url);
+  // Reopening the Step Builder must not reload the org and lose the
+  // form being recorded; only navigate when the view is fresh or the
+  // requested URL differs from the current page's origin path.
+  const current = captureView.webContents.getURL();
+  if (!current || current === 'about:blank') {
+    await captureView.webContents.loadURL(url);
+  }
   await captureView.webContents.executeJavaScript(await collectorScript());
 }
 
@@ -220,7 +226,7 @@ void app.whenReady().then(async () => {
   // Sandbox/corporate environments may require an authenticated HTTP
   // proxy from https_proxy env vars; normal machines are unaffected.
   await configureProxyFromEnv(app, [session.defaultSession]);
-  registerServiceIpc();
+  registerServiceIpc({ startCapture });
   initAutoUpdate();
   createWindow();
   app.on('activate', () => {

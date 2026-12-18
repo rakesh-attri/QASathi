@@ -167,6 +167,8 @@ export interface OrgSaathiBridge {
   projectSave(testCase: unknown, path?: string): Promise<IpcResult<{ path: string } | null>>;
   /** Open the embedded Step Builder browser on a URL. */
   startCapture(url: string): Promise<{ ok: boolean }>;
+  /** Open the connected org in the embedded Step Builder browser. */
+  openCaptureOrg(targetPath?: string): Promise<IpcResult<{ opened: boolean }>>;
   stopCapture(): Promise<{ ok: boolean }>;
   /** Subscribe to field snapshots captured in the embedded browser. */
   onCaptureSnapshot(callback: (snapshot: unknown) => void): () => void;
@@ -245,6 +247,8 @@ const bridge: OrgSaathiBridge = {
   startCapture: (url: string) =>
     ipcRenderer.invoke('capture:start', url) as Promise<{ ok: boolean }>,
   stopCapture: () => ipcRenderer.invoke('capture:stop') as Promise<{ ok: boolean }>,
+  openCaptureOrg: (targetPath) =>
+    ipcRenderer.invoke('capture:open-org', targetPath) as Promise<IpcResult<{ opened: boolean }>>,
   onCaptureSnapshot: (callback: (snapshot: unknown) => void) => {
     const listener = (_event: unknown, snapshot: unknown) => callback(snapshot);
     ipcRenderer.on('capture:snapshot', listener);
