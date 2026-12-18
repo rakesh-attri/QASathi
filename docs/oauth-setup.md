@@ -25,7 +25,10 @@ Salesforce password or security token.
    any trailing slash. Multiple callback URLs are separated with line breaks.
 6. Selected OAuth Scopes — add exactly these three:
    - Access the identity URL service (id, profile, email, address, phone)
-   - Manage user data via APIs (api)
+   - Access the Salesforce API platform (full) — required so the embedded
+     Step Builder browser can open a Lightning session; the narrower `api`
+     scope alone cannot create a web session and the browser lands back on
+     the Salesforce login page
    - Perform requests at any time (refresh_token, offline_access)
 7. Flow Enablement:
    - **Enable Authorization Code and Credentials Flow**: on

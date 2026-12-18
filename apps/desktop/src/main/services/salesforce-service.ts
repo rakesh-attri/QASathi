@@ -129,7 +129,7 @@ export class SalesforceService {
       redirectUri,
       codeChallenge: deriveCodeChallenge(codeVerifier),
       state,
-      scopes: ['api', 'refresh_token'],
+      scopes: ['full', 'refresh_token'],
     });
 
     const startLoopback = this.#deps.startLoopback ?? startLoopbackCallbackServer;

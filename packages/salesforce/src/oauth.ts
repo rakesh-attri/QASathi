@@ -121,7 +121,7 @@ export function buildAuthorizationUrl(options: AuthorizationUrlOptions): string 
   url.searchParams.set("code_challenge_method", "S256");
   url.searchParams.set("state", options.state);
 
-  const scopes = options.scopes ?? ["api", "refresh_token"];
+  const scopes = options.scopes ?? ["full", "refresh_token"];
   if (scopes.length > 0) {
     url.searchParams.set("scope", scopes.join(" "));
   }
