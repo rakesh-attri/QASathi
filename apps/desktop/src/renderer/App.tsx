@@ -1,5 +1,22 @@
 import { useMemo, useState } from 'react';
-import { initialSteps, testTree, type Step, type TreeNode } from './data';
+import { stepWording, type Step as CoreStep } from '@orgsaathi/core';
+import {
+  STEP_CATEGORIES,
+  getStepType,
+  stepTypesInCategory,
+  type StepTypeDefinition,
+} from '@orgsaathi/palette';
+import {
+  draftStepFromPalette,
+  initialConnections,
+  initialSteps,
+  testCase,
+  testTree,
+  validation,
+  type Connection,
+  type TreeNode,
+  type UiStep,
+} from './data';
 
 /* ---------- small inline icons (original, stroke style) ---------- */
 const I = {
@@ -47,8 +64,15 @@ const railItems = [
   { id: 'settings', label: 'Settings', icon: I.gear },
 ];
 
-function flatten(steps: Step[]): Step[] {
+function flatten(steps: UiStep[]): UiStep[] {
   return steps.flatMap((s) => [s, ...(s.children ? flatten(s.children) : [])]);
+}
+
+function kindOf(step: UiStep): string {
+  if (step.core.type === 'ui.screen') return 'screen';
+  if (step.core.type.startsWith('api.')) return 'api';
+  if (step.core.type.startsWith('assert.') || step.core.type === 'ui.readAssert') return 'assert';
+  return 'action';
 }
 
 function TreeRows({ nodes, depth, selected, onSelect }: {
@@ -83,14 +107,14 @@ function TreeRows({ nodes, depth, selected, onSelect }: {
 }
 
 function StepRows({ steps, depth, selectedId, onSelect }: {
-  steps: Step[]; depth: number; selectedId: string; onSelect: (s: Step) => void;
+  steps: UiStep[]; depth: number; selectedId: string; onSelect: (s: UiStep) => void;
 }) {
   return (
     <>
       {steps.map((s) => (
         <div key={s.id}>
           <div
-            className={`step-row ${s.kind === 'screen' ? 'screen' : ''} ${selectedId === s.id ? 'selected' : ''}`}
+            className={`step-row ${kindOf(s) === 'screen' ? 'screen' : ''} ${selectedId === s.id ? 'selected' : ''}`}
             style={{ paddingLeft: 12 + depth * 20 }}
             onClick={() => onSelect(s)}
             role="button"
@@ -103,7 +127,7 @@ function StepRows({ steps, depth, selectedId, onSelect }: {
             ) : (
               <span className="status pending" />
             )}
-            <span className="step-label">{s.label}</span>
+            <span className="step-label">{stepWording(s.core)}</span>
             <span className="step-actions">
               <Icon d={I.grip} size={14} /><Icon d={I.pencil} size={13} />
               <Icon d={I.copy} size={13} /><Icon d={I.trash} size={13} />
@@ -209,14 +233,144 @@ function StepBuilderPanel({ onClose }: { onClose: () => void }) {
   );
 }
 
+function PalettePanel({ onClose, onPick }: {
+  onClose: () => void;
+  onPick: (definition: StepTypeDefinition) => void;
+}) {
+  return (
+    <div className="builder-overlay">
+      <aside className="builder palette" aria-label="Step palette">
+        <div className="builder-head">
+          <div>
+            <strong>Step Palette</strong>
+            <span>Click a step type to add it to the test</span>
+          </div>
+          <button className="icon-btn" onClick={onClose} aria-label="Close palette"><Icon d={I.x} size={16} /></button>
+        </div>
+        <div className="builder-body">
+          {STEP_CATEGORIES.map((category) => (
+            <section key={category} className="palette-group">
+              <h3>{category}</h3>
+              <div className="palette-grid">
+                {stepTypesInCategory(category).map((definition) => (
+                  <button
+                    key={definition.id}
+                    className="palette-tile"
+                    onClick={() => onPick(definition)}
+                    title={definition.description}
+                  >
+                    <span className="palette-tile-label">{definition.label}</span>
+                    <span className="palette-tile-desc">{definition.description}</span>
+                    {definition.status === 'planned' && <span className="planned-badge">Planned</span>}
+                  </button>
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function ConnectionsPanel({ connections, onClose, onAdd }: {
+  connections: Connection[];
+  onClose: () => void;
+  onAdd: (connection: Connection) => void;
+}) {
+  const [name, setName] = useState('');
+  const [environment, setEnvironment] = useState<'Production' | 'Sandbox'>('Sandbox');
+  const [notice, setNotice] = useState('');
+
+  const connect = () => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setNotice('Give the connection a name first, for example QA Org.');
+      return;
+    }
+    onAdd({
+      id: `conn-${Date.now()}`,
+      name: trimmed,
+      environment,
+      status: 'Awaiting sign-in',
+    });
+    setName('');
+    setNotice(
+      `Sign-in for ${trimmed} will open the Salesforce login page in your browser. ` +
+        'OrgSaathi never asks for or stores your password.',
+    );
+  };
+
+  return (
+    <div className="builder-overlay">
+      <aside className="builder connections" aria-label="Connections">
+        <div className="builder-head">
+          <div>
+            <strong>Connections</strong>
+            <span>Salesforce orgs this project can sign in to</span>
+          </div>
+          <button className="icon-btn" onClick={onClose} aria-label="Close connections"><Icon d={I.x} size={16} /></button>
+        </div>
+        <div className="builder-body">
+          <section className="card">
+            <h3>Saved connections</h3>
+            {connections.map((connection) => (
+              <div key={connection.id} className="connection-row">
+                <span className={`dot ${connection.status === 'Connected' ? '' : 'dot-off'}`} />
+                <span className="connection-name">{connection.name}</span>
+                <span className="connection-env">{connection.environment}</span>
+                <span className="connection-status">{connection.status}</span>
+              </div>
+            ))}
+          </section>
+
+          <section className="card">
+            <h3>Connect org</h3>
+            <Field label="Connection name">
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="For example QA Org"
+              />
+            </Field>
+            <Field label="Environment">
+              <select
+                value={environment}
+                onChange={(e) => setEnvironment(e.target.value as 'Production' | 'Sandbox')}
+              >
+                <option>Sandbox</option>
+                <option>Production</option>
+              </select>
+            </Field>
+            <p className="hint">
+              Connecting opens the Salesforce login page in your browser and signs in with
+              OAuth. Your password, multi-factor codes and single sign-on stay with
+              Salesforce — OrgSaathi only receives a revocable access token.
+            </p>
+            {notice && <p className="hint metadata">{notice}</p>}
+          </section>
+        </div>
+        <div className="builder-foot">
+          <button className="btn ghost" onClick={onClose}>Close</button>
+          <button className="btn primary" onClick={connect}>Connect org</button>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
 export default function App() {
   const [rail, setRail] = useState('tests');
   const [testId, setTestId] = useState('lead-convert');
-  const [steps, setSteps] = useState<Step[]>(initialSteps);
-  const [selected, setSelected] = useState<Step>(() => flatten(initialSteps)[2] ?? initialSteps[0]!);
-  const [builderOpen, setBuilderOpen] = useState(
-    () => new URLSearchParams(window.location.search).get('builder') === '1',
+  const [steps, setSteps] = useState<UiStep[]>(initialSteps);
+  const [selectedId, setSelectedId] = useState<string>(
+    () => (flatten(initialSteps)[2] ?? initialSteps[0])!.id,
   );
+  const query = new URLSearchParams(window.location.search);
+  const [builderOpen, setBuilderOpen] = useState(() => query.get('builder') === '1');
+  const [paletteOpen, setPaletteOpen] = useState(() => query.get('palette') === '1');
+  const [connectionsOpen, setConnectionsOpen] = useState(() => query.get('connections') === '1');
+  const [connections, setConnections] = useState<Connection[]>(initialConnections);
   const [running, setRunning] = useState(false);
 
   const flat = useMemo(() => flatten(steps), [steps]);
@@ -226,7 +380,7 @@ export default function App() {
     if (running) return;
     setRunning(true);
     const pending = flat.filter((s) => s.status !== 'passed').map((s) => s.id);
-    const mark = (ids: string[], status: Step['status'], list: Step[]): Step[] =>
+    const mark = (ids: string[], status: UiStep['status'], list: UiStep[]): UiStep[] =>
       list.map((s) => ({
         ...s,
         status: ids.includes(s.id) ? status : s.status,
@@ -242,7 +396,36 @@ export default function App() {
     if (pending.length === 0) setRunning(false);
   };
 
-  const detail = selected.detail;
+  const selected = flat.find((s) => s.id === selectedId) ?? flat[0]!;
+  const definition = getStepType(selected.core.type);
+
+  const addFromPalette = (picked: StepTypeDefinition) => {
+    const draft = draftStepFromPalette(picked);
+    setSteps((cur) => [...cur, draft]);
+    setSelectedId(draft.id);
+    setPaletteOpen(false);
+  };
+
+  const updateSelectedParam = (name: string, value: string) => {
+    const apply = (list: UiStep[]): UiStep[] =>
+      list.map((s) => ({
+        ...s,
+        ...(s.id === selectedId
+          ? { core: { ...s.core, [name]: value } as CoreStep }
+          : {}),
+        ...(s.children ? { children: apply(s.children) } : {}),
+      }));
+    setSteps((cur) => apply(cur));
+  };
+
+  const scalarParams = Object.entries(selected.core).filter(
+    ([name, value]) =>
+      name !== 'id' && name !== 'type' && ['string', 'number', 'boolean'].includes(typeof value),
+  );
+  const complexParams = Object.entries(selected.core).filter(
+    ([name, value]) =>
+      name !== 'id' && name !== 'type' && !['string', 'number', 'boolean'].includes(typeof value),
+  );
 
   return (
     <div className="app">
@@ -257,6 +440,12 @@ export default function App() {
           <span className="env-pill"><span className="dot" /> DemoEnv · Sandbox</span>
         </div>
         <div className="header-actions">
+          <button className="btn secondary" onClick={() => setConnectionsOpen(true)}>
+            <Icon d={I.cloud} size={14} /> Connections
+          </button>
+          <button className="btn secondary" onClick={() => setPaletteOpen(true)}>
+            <Icon d={I.plus} size={14} /> Palette
+          </button>
           <button className="btn secondary" onClick={() => setBuilderOpen(true)}>
             <Icon d={I.wand} size={14} /> Step Builder
           </button>
@@ -307,8 +496,8 @@ export default function App() {
         <main className="editor">
           <div className="editor-head">
             <div>
-              <h1>Create and Convert Lead</h1>
-              <p>Sales · Connection DemoEnv · Environment Profile: Sandbox</p>
+              <h1>{testCase.name}</h1>
+              <p>Sales · Connection {testCase.connection ?? 'DemoEnv'} · Environment Profile: Sandbox</p>
             </div>
             <div className="editor-tabs">
               <button className="tab active">Step Settings</button>
@@ -317,34 +506,46 @@ export default function App() {
             </div>
           </div>
 
+          {!validation.valid && (
+            <section className="validation-errors" role="alert">
+              <strong>This test file has problems</strong>
+              <ul>
+                {validation.errors.map((error) => (
+                  <li key={error}>{error}</li>
+                ))}
+              </ul>
+            </section>
+          )}
+
           <section className="editor-card">
             <div className="editor-card-head">
-              <h2>{selected.label}</h2>
-              <span className={`kind-badge ${selected.kind}`}>{selected.kind}</span>
+              <h2>{stepWording(selected.core)}</h2>
+              <span className={`kind-badge ${kindOf(selected)}`}>
+                {definition?.label ?? selected.core.type}
+              </span>
             </div>
-            {detail ? (
+            {definition && <p className="hint step-description">{definition.description}</p>}
+            {scalarParams.length > 0 ? (
               <div className="form-grid">
-                <Field label="Connection">
-                  <select defaultValue={detail.connection} key={`c-${selected.id}`}>
-                    <option>DemoEnv (Sandbox)</option><option>QA Org (Sandbox)</option><option>Production (guarded)</option>
-                  </select>
-                </Field>
-                <Field label="Object"><input defaultValue={detail.object} key={`o-${selected.id}`} /></Field>
-                <Field label="Field (API name)"><input defaultValue={detail.field} key={`f-${selected.id}`} /></Field>
-                <Field label="Interaction">
-                  <select defaultValue={detail.interaction} key={`i-${selected.id}`}>
-                    <option>Set</option><option>Clear</option><option>Click</option>
-                    <option>Read / Assert</option><option>Connect</option><option>SOQL Query</option>
-                  </select>
-                </Field>
-                <Field label="Value">
-                  <input defaultValue={detail.value} key={`v-${selected.id}`} placeholder="Value or {Variable}" />
-                </Field>
-                <Field label="Wait for">
-                  <select defaultValue="Component ready"><option>Component ready</option><option>Page load</option><option>Toast message</option></select>
-                </Field>
+                {scalarParams.map(([name, value]) => (
+                  <Field key={`${selected.id}-${name}`} label={name}>
+                    <input
+                      value={String(value)}
+                      onChange={(e) => updateSelectedParam(name, e.target.value)}
+                      placeholder="Value or {Variable}"
+                    />
+                  </Field>
+                ))}
               </div>
             ) : (
+              <p className="hint">This step has no editable settings.</p>
+            )}
+            {complexParams.map(([name, value]) => (
+              <Field key={`${selected.id}-${name}`} label={name}>
+                <input value={JSON.stringify(value)} readOnly />
+              </Field>
+            ))}
+            {kindOf(selected) === 'screen' && (
               <p className="hint">Screen context step. The Runner auto-navigates here before child steps run.</p>
             )}
             <div className="editor-options">
@@ -377,8 +578,8 @@ export default function App() {
           </div>
           <div className="progress"><span style={{ width: `${(passed / flat.length) * 100}%` }} /></div>
           <div className="steps">
-            <StepRows steps={steps} depth={0} selectedId={selected.id} onSelect={setSelected} />
-            <button className="add-step" onClick={() => setBuilderOpen(true)}>
+            <StepRows steps={steps} depth={0} selectedId={selected.id} onSelect={(s) => setSelectedId(s.id)} />
+            <button className="add-step" onClick={() => setPaletteOpen(true)}>
               <Icon d={I.plus} size={13} /> Add Step
             </button>
           </div>
@@ -388,13 +589,25 @@ export default function App() {
       <footer className="statusbar">
         <span className="status-item"><span className="dot" /> DemoEnv · Sandbox</span>
         <span className="status-item"><Icon d={I.branch} size={13} /> main</span>
-        <span className="status-item">0 problems</span>
+        <span className="status-item">
+          {validation.valid ? '0 problems' : `${validation.errors.length} problems`}
+        </span>
         <span className="status-spacer" />
         <span className="status-item"><Icon d={I.cloud} size={14} /> Cloud Runner: not connected</span>
         <span className="status-item ai"><Icon d={I.sparkle} size={13} /> AI Assistant</span>
       </footer>
 
       {builderOpen && <StepBuilderPanel onClose={() => setBuilderOpen(false)} />}
+      {paletteOpen && (
+        <PalettePanel onClose={() => setPaletteOpen(false)} onPick={addFromPalette} />
+      )}
+      {connectionsOpen && (
+        <ConnectionsPanel
+          connections={connections}
+          onClose={() => setConnectionsOpen(false)}
+          onAdd={(connection) => setConnections((cur) => [...cur, connection])}
+        />
+      )}
     </div>
   );
 }

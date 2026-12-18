@@ -1,18 +1,20 @@
+import {
+  validateTestCase,
+  type Step as CoreStep,
+  type TestCase,
+  type ValidationResult,
+} from '@orgsaathi/core';
+import type { StepTypeDefinition } from '@orgsaathi/palette';
+import bundledTestCase from './create-and-convert-lead.testcase.json';
+
 export type StepStatus = 'passed' | 'pending' | 'running';
 
-export interface Step {
+/** A core step plus the run state Studio shows in the checklist. */
+export interface UiStep {
   id: string;
-  label: string;
-  kind: 'screen' | 'action' | 'api' | 'assert';
+  core: CoreStep;
   status: StepStatus;
-  children?: Step[];
-  detail?: {
-    connection: string;
-    object: string;
-    field: string;
-    interaction: string;
-    value: string;
-  };
+  children?: UiStep[];
 }
 
 export interface TreeNode {
@@ -23,13 +25,59 @@ export interface TreeNode {
   badge?: string;
 }
 
+export interface Connection {
+  id: string;
+  name: string;
+  environment: 'Production' | 'Sandbox';
+  status: 'Connected' | 'Not connected' | 'Awaiting sign-in';
+}
+
+/**
+ * The bundled example test case (a copy of
+ * examples/create-and-convert-lead/create-and-convert-lead.testcase.json),
+ * parsed and checked by the real core validator at startup.
+ */
+export const validation: ValidationResult = validateTestCase(bundledTestCase);
+
+export const testCase: TestCase = validation.value ?? {
+  formatVersion: 1,
+  name: 'Untitled test',
+  steps: [],
+};
+
+function toUiStep(step: CoreStep, fallbackId: string): UiStep {
+  const children =
+    'children' in step && Array.isArray(step.children)
+      ? step.children.map((child, i) => toUiStep(child, `${fallbackId}-${i + 1}`))
+      : undefined;
+  return {
+    id: step.id ?? fallbackId,
+    core: step,
+    status: 'pending',
+    ...(children ? { children } : {}),
+  };
+}
+
+export const initialSteps: UiStep[] = testCase.steps.map((step, i) =>
+  toUiStep(step, `step-${i + 1}`),
+);
+
+export function countSteps(steps: UiStep[]): number {
+  return steps.reduce((n, s) => n + 1 + (s.children ? countSteps(s.children) : 0), 0);
+}
+
 export const testTree: TreeNode[] = [
   {
     id: 'sales',
     label: 'Sales',
     kind: 'folder',
     children: [
-      { id: 'lead-convert', label: 'Create and Convert Lead', kind: 'test', badge: '12' },
+      {
+        id: 'lead-convert',
+        label: testCase.name,
+        kind: 'test',
+        badge: String(countSteps(initialSteps)),
+      },
       { id: 'opp-stage', label: 'Opportunity Stage Path', kind: 'test', badge: '9' },
       { id: 'quote-approval', label: 'Quote Approval Flow', kind: 'test', badge: '14' },
     ],
@@ -54,78 +102,68 @@ export const testTree: TreeNode[] = [
   },
 ];
 
-const d = (field: string, value: string, interaction = 'Set') => ({
-  connection: 'DemoEnv (Sandbox)',
-  object: 'Lead',
-  field,
-  interaction,
-  value,
-});
-
-export const initialSteps: Step[] = [
-  {
-    id: 'connect',
-    label: 'Salesforce Connect: DemoEnv (Sandbox)',
-    kind: 'action',
-    status: 'passed',
-    detail: { connection: 'DemoEnv (Sandbox)', object: '—', field: '—', interaction: 'Connect', value: 'Sales (Lightning)' },
-  },
-  {
-    id: 'lead-new',
-    label: 'On Lead New screen',
-    kind: 'screen',
-    status: 'passed',
-    children: [
-      { id: 'status', label: 'Set the Lead Status field to New', kind: 'action', status: 'passed', detail: d('Status', 'New') },
-      { id: 'lastname', label: 'Set the Last Name field to Sharma', kind: 'action', status: 'passed', detail: d('LastName', 'Sharma') },
-      { id: 'company', label: 'Set the Company field to Acme', kind: 'action', status: 'passed', detail: d('Company', 'Acme') },
-      { id: 'email', label: 'Set the Email field to lead@acme.example', kind: 'action', status: 'passed', detail: d('Email', 'lead@acme.example') },
-      { id: 'save', label: 'Click the Save button', kind: 'action', status: 'passed', detail: d('Save', '', 'Click') },
-    ],
-  },
-  {
-    id: 'lead-detail',
-    label: 'On Lead Record Detail screen',
-    kind: 'screen',
-    status: 'passed',
-    children: [
-      {
-        id: 'assert-quality',
-        label: 'Assert the Data Quality field equals 3',
-        kind: 'assert',
-        status: 'passed',
-        detail: d('Data_Quality__c', '3', 'Read / Assert'),
-      },
-      { id: 'convert', label: 'Click the Convert button', kind: 'action', status: 'passed', detail: d('Convert', '', 'Click') },
-    ],
-  },
-  {
-    id: 'lead-convert-screen',
-    label: 'On Lead Convert screen',
-    kind: 'screen',
-    status: 'pending',
-    children: [
-      { id: 'convert-confirm', label: 'Click the Convert button', kind: 'action', status: 'pending', detail: d('Convert', '', 'Click') },
-      {
-        id: 'assert-account',
-        label: 'Assert an Account named Acme was created',
-        kind: 'assert',
-        status: 'pending',
-        detail: { connection: 'DemoEnv (Sandbox)', object: 'Account', field: 'Name', interaction: 'Read / Assert', value: 'Acme' },
-      },
-    ],
-  },
-  {
-    id: 'api-verify',
-    label: 'SOQL Query: verify Lead is converted',
-    kind: 'api',
-    status: 'pending',
-    detail: {
-      connection: 'DemoEnv (Sandbox)',
-      object: 'Lead',
-      field: 'IsConverted',
-      interaction: 'SOQL Query',
-      value: "SELECT IsConverted FROM Lead WHERE Id = '{LeadId}'",
-    },
-  },
+export const initialConnections: Connection[] = [
+  { id: 'conn-demo', name: 'DemoEnv', environment: 'Sandbox', status: 'Connected' },
+  { id: 'conn-qa', name: 'QA Org', environment: 'Sandbox', status: 'Not connected' },
 ];
+
+/** Sensible starter values for a draft step created from the palette. */
+const PARAM_DEFAULTS: Record<string, unknown> = {
+  connection: 'DemoEnv',
+  object: 'Lead',
+  field: 'Status',
+  screen: 'New',
+  label: 'Save',
+  value: 'New',
+  expected: 'New',
+  actual: '{LeadStatus}',
+  equals: 'New',
+  contains: 'New',
+  expectedLabel: 'Lead Status',
+  expectedMessage: 'Lead was created.',
+  query: "SELECT Id, Status FROM Lead WHERE Id = '{LeadId}'",
+  recordId: '{LeadId}',
+  fields: { LastName: 'Sharma', Company: 'Acme' },
+  assert: [{ field: 'Status', equals: 'New' }],
+  condition: "{LeadStatus} equals 'New'",
+  expression: '{LeadStatus}',
+  items: '{Leads}',
+  itemVariable: 'Lead',
+  variable: 'LeadStatus',
+  outputVariable: 'Rows',
+  path: 'data/leads.csv',
+  groupName: 'New group',
+  className: 'LeadTestHelper',
+  method: 'seed',
+  url: '/lightning/o/Lead/list',
+  text: 'Comment',
+  message: 'Log message',
+  code: '// Custom JavaScript step\nreturn true;',
+  timeoutMs: 10000,
+  maxIterations: 10,
+  children: [],
+  cases: [{ value: 'New', children: [] }],
+};
+
+let draftCounter = 0;
+
+/** Build a draft core step from a palette definition. */
+export function draftStepFromPalette(definition: StepTypeDefinition): UiStep {
+  draftCounter += 1;
+  const id = `draft-${draftCounter}`;
+  const core: Record<string, unknown> = { id, type: definition.id };
+  for (const param of definition.parameters) {
+    if (param.required || param.name === 'children') {
+      core[param.name] = PARAM_DEFAULTS[param.name] ?? '';
+    }
+  }
+  if (definition.hasChildren && !('children' in core)) core.children = [];
+  if (definition.id === 'assert.count') core.equals = 1;
+  const children = Array.isArray(core.children) ? [] : undefined;
+  return {
+    id,
+    core: core as unknown as CoreStep,
+    status: 'pending',
+    ...(children ? { children } : {}),
+  };
+}

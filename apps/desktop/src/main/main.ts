@@ -26,9 +26,11 @@ function createWindow(): BrowserWindow {
   if (isDev) {
     void win.loadURL('http://127.0.0.1:5173');
   } else {
-    void win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), {
-      query: process.env.ORGSAATHI_OPEN_BUILDER === '1' ? { builder: '1' } : {},
-    });
+    const query: Record<string, string> = {};
+    if (process.env.ORGSAATHI_OPEN_BUILDER === '1') query.builder = '1';
+    if (process.env.ORGSAATHI_OPEN_PALETTE === '1') query.palette = '1';
+    if (process.env.ORGSAATHI_OPEN_CONNECTIONS === '1') query.connections = '1';
+    void win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { query });
   }
 
   if (screenshotPath) {
