@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>New Lead</title></head>
+<body>
+  <h1>New Lead</h1>
+  <lead-form></lead-form>
+  <script>
+    class LeadForm extends HTMLElement {
+      connectedCallback() {
+        const root = this.attachShadow({ mode: "open" });
+        root.innerHTML = `
+          <form>
+            <div>
+              <label for="last-name">Last Name</label>
+              <input id="last-name" type="text" />
+            </div>
+            <div>
+              <label for="company">Company</label>
+              <input id="company" type="text" />
+            </div>
+            <div>
+              <label for="lead-status">Lead Status</label>
+              <select id="lead-status">
+                <option value="">--None--</option>
+                <option value="New">New</option>
+                <option value="Working">Working</option>
+                <option value="Closed">Closed</option>
+              </select>
+            </div>
+            <button type="button" id="save">Save</button>
+            <p id="result" aria-label="Result"></p>
+          </form>`;
+        root.querySelector("#save").addEventListener("click", () => {
+          const last = root.querySelector("#last-name").value;
+          const company = root.querySelector("#company").value;
+          const status = root.querySelector("#lead-status").value;
+          root.querySelector("#result").textContent =
+            last && company && status ? "Lead created" : "Missing required fields";
+        });
+      }
+    }
+    customElements.define("lead-form", LeadForm);
+  </script>
+</body>
+</html>

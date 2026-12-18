@@ -3,7 +3,9 @@
     "@orgsaathi/core": "*",
     "@orgsaathi/palette": "*",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "@orgsaathi/capture": "*",
+    "@orgsaathi/salesforce": "*"
   },
   "description": "OrgSaathi desktop app \u2014 Studio, Step Builder, Runner and Test Management for Salesforce test automation.",
   "devDependencies": {
@@ -20,14 +22,16 @@
   "name": "@orgsaathi/desktop",
   "private": true,
   "scripts": {
-    "prebuild": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/palette",
-    "pretypecheck": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/palette",
+    "prebuild": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/palette --workspace=@orgsaathi/capture --workspace=@orgsaathi/salesforce",
+    "pretypecheck": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/palette --workspace=@orgsaathi/capture --workspace=@orgsaathi/salesforce",
     "build": "vite build && tsc -p tsconfig.main.json",
     "build:renderer": "vite build",
     "dev": "vite",
     "screenshot": "npm run build && xvfb-run -a electron . --no-sandbox",
     "start": "electron .",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json",
+    "pretest": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/salesforce && tsc -p tsconfig.main.json",
+    "test": "node --test test/*.test.cjs"
   },
   "version": "0.1.0"
 }

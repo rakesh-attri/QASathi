@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { stepWording, type Step as CoreStep } from '@orgsaathi/core';
+import { useEffect, useMemo, useState } from 'react';
+import { stepWording, type Step as CoreStep, type TestCase } from '@orgsaathi/core';
 import {
   STEP_CATEGORIES,
   getStepType,
@@ -7,11 +7,20 @@ import {
   type StepTypeDefinition,
 } from '@orgsaathi/palette';
 import {
+  buildDraftStep,
+  resolveField,
+  type DraftResult,
+  type ElementSnapshot,
+} from '@orgsaathi/capture';
+import {
   draftStepFromPalette,
+  draftToUiStep,
+  leadMetadata,
   initialConnections,
   initialSteps,
   testCase,
   testTree,
+  toUiSteps,
   validation,
   type Connection,
   type TreeNode,
@@ -149,7 +158,12 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function StepBuilderPanel({ onClose }: { onClose: () => void }) {
+function StepBuilderPanel({ draft, onClose, onAdd }: {
+  draft?: DraftResult | undefined;
+  onClose: () => void;
+  onAdd: (value: string, passed: boolean) => void;
+}) {
+  const [value, setValue] = useState(draft?.form.interaction.value || 'New');
   const [aiFields, setAiFields] = useState(false);
   const fields = ['Salutation', 'First Name', 'Last Name', 'Company', 'Email', 'Phone', 'Lead Status', 'Industry'];
   return (
@@ -175,7 +189,9 @@ function StepBuilderPanel({ onClose }: { onClose: () => void }) {
         <div className="builder-body">
           <section className="card">
             <h3>Page Structure</h3>
-            <Field label="Main Page"><input value="Lead New" readOnly /></Field>
+            <Field label="Main Page">
+              <input value={draft ? `${draft.form.pageStructure.mainPage ?? 'Lead'} ${draft.form.pageStructure.screen ?? 'New'}` : 'Lead New'} readOnly />
+            </Field>
             <Field label="Salesforce Layout"><input value="Lead Layout" readOnly /></Field>
           </section>
 
@@ -198,11 +214,20 @@ function StepBuilderPanel({ onClose }: { onClose: () => void }) {
               </>
             ) : (
               <>
-                <Field label="Field Name"><input value="Lead Status (Status)" readOnly /></Field>
-                <Field label="Value Type">
-                  <select defaultValue="Text"><option>Text</option><option>Picklist</option><option>Variable</option></select>
+                <Field label="Field Name">
+                  <input value={draft ? `${draft.form.fieldDetails.label ?? ''} (${draft.form.fieldDetails.fieldApiName ?? 'unresolved'})` : 'Lead Status (Status)'} readOnly />
                 </Field>
-                <p className="hint metadata">Identified from org metadata — Lead.Status</p>
+                <Field label="Value Type">
+                  <select value={draft?.form.fieldDetails.valueType === 'picklist' ? 'Picklist' : 'Text'} disabled>
+                    <option>Text</option><option>Picklist</option><option>Variable</option>
+                  </select>
+                </Field>
+                <p className="hint metadata">
+                  {draft
+                    ? `Identified from org metadata — ${draft.resolution.object}.${draft.resolution.fieldApiName} (${Math.round(draft.resolution.confidence * 100)}% confidence)`
+                    : 'Identified from org metadata — Lead.Status'}
+                </p>
+                {draft && <p className="hint">{draft.description}</p>}
               </>
             )}
           </section>
@@ -212,7 +237,17 @@ function StepBuilderPanel({ onClose }: { onClose: () => void }) {
             <Field label="Interaction">
               <select defaultValue="Set"><option>Set</option><option>Clear</option><option>Click</option><option>Read / Assert</option></select>
             </Field>
-            <Field label="Value"><input defaultValue="New" /></Field>
+            <Field label="Value">
+              {draft?.form.fieldDetails.picklistValues?.length ? (
+                <select value={value} onChange={(e) => setValue(e.target.value)}>
+                  {draft.form.fieldDetails.picklistValues.map((option) => (
+                    <option key={option}>{option}</option>
+                  ))}
+                </select>
+              ) : (
+                <input value={value} onChange={(e) => setValue(e.target.value)} />
+              )}
+            </Field>
             <div className="radio-row">
               <label><input type="radio" name="after" defaultChecked /> Tab off field</label>
               <label><input type="radio" name="after" /> Press enter</label>
@@ -225,8 +260,8 @@ function StepBuilderPanel({ onClose }: { onClose: () => void }) {
 
         <div className="builder-foot">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn secondary">Add</button>
-          <button className="btn primary">Add &amp; Do</button>
+          <button className="btn secondary" onClick={() => onAdd(value, false)}>Add</button>
+          <button className="btn primary" onClick={() => onAdd(value, true)}>Add &amp; Do</button>
         </div>
       </aside>
     </div>
@@ -279,26 +314,74 @@ function ConnectionsPanel({ connections, onClose, onAdd }: {
   onAdd: (connection: Connection) => void;
 }) {
   const [name, setName] = useState('');
+  const [clientId, setClientId] = useState('');
   const [environment, setEnvironment] = useState<'Production' | 'Sandbox'>('Sandbox');
   const [notice, setNotice] = useState('');
+  const [connecting, setConnecting] = useState(false);
+  const [status, setStatus] = useState<SalesforceConnectionStatus | null>(null);
 
-  const connect = () => {
+  useEffect(() => {
+    let cancelled = false;
+    void window.orgsaathi?.salesforceStatus().then((result) => {
+      if (!cancelled && result.ok) setStatus(result.value);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const connect = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
       setNotice('Give the connection a name first, for example QA Org.');
       return;
     }
-    onAdd({
-      id: `conn-${Date.now()}`,
-      name: trimmed,
-      environment,
-      status: 'Awaiting sign-in',
-    });
-    setName('');
-    setNotice(
-      `Sign-in for ${trimmed} will open the Salesforce login page in your browser. ` +
-        'OrgSaathi never asks for or stores your password.',
-    );
+    if (!clientId.trim()) {
+      setNotice('Enter the Consumer Key (client ID) from your External Client App.');
+      return;
+    }
+    if (!window.orgsaathi) {
+      setNotice('Sign-in runs in the desktop app; this browser preview cannot connect.');
+      return;
+    }
+    setConnecting(true);
+    setNotice('Opening the Salesforce login page in your browser…');
+    try {
+      const result = await window.orgsaathi.salesforceConnect({
+        clientId: clientId.trim(),
+        environment: environment === 'Production' ? 'production' : 'sandbox',
+      });
+      if (!result.ok) {
+        setNotice(result.error);
+        return;
+      }
+      setStatus(result.value);
+      onAdd({
+        id: `conn-${Date.now()}`,
+        name: trimmed,
+        environment,
+        status: 'Connected',
+        ...(result.value.instanceUrl ? { instanceUrl: result.value.instanceUrl } : {}),
+      });
+      setName('');
+      setNotice(
+        `Connected to ${result.value.instanceUrl ?? 'your org'}.` +
+          (result.value.warning ? ` ${result.value.warning}` : ''),
+      );
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const disconnect = async () => {
+    if (!window.orgsaathi) return;
+    const result = await window.orgsaathi.salesforceDisconnect();
+    if (result.ok) {
+      setStatus(result.value);
+      setNotice('Disconnected. The stored sign-in has been removed from this computer.');
+    } else {
+      setNotice(result.error);
+    }
   };
 
   return (
@@ -318,10 +401,19 @@ function ConnectionsPanel({ connections, onClose, onAdd }: {
               <div key={connection.id} className="connection-row">
                 <span className={`dot ${connection.status === 'Connected' ? '' : 'dot-off'}`} />
                 <span className="connection-name">{connection.name}</span>
-                <span className="connection-env">{connection.environment}</span>
+                <span className="connection-env">{connection.instanceUrl ?? connection.environment}</span>
                 <span className="connection-status">{connection.status}</span>
               </div>
             ))}
+            {status?.connected && (
+              <p className="hint metadata">
+                Signed in to {status.instanceUrl} ({status.environment}). Refresh token:{' '}
+                {status.refreshTokenStored === 'safe-storage'
+                  ? 'stored OS-encrypted'
+                  : 'kept in memory only'}
+                .
+              </p>
+            )}
           </section>
 
           <section className="card">
@@ -331,6 +423,15 @@ function ConnectionsPanel({ connections, onClose, onAdd }: {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="For example QA Org"
+              />
+            </Field>
+            <Field label="Consumer Key (client ID)">
+              <input
+                value={clientId}
+                onChange={(e) => setClientId(e.target.value)}
+                placeholder="From your External Client App"
+                autoComplete="off"
+                spellCheck={false}
               />
             </Field>
             <Field label="Environment">
@@ -344,15 +445,21 @@ function ConnectionsPanel({ connections, onClose, onAdd }: {
             </Field>
             <p className="hint">
               Connecting opens the Salesforce login page in your browser and signs in with
-              OAuth. Your password, multi-factor codes and single sign-on stay with
-              Salesforce — OrgSaathi only receives a revocable access token.
+              OAuth and PKCE. Your password, multi-factor codes and single sign-on stay with
+              Salesforce — OrgSaathi only receives a revocable access token. The app callback
+              list must include http://localhost:1717/callback.
             </p>
             {notice && <p className="hint metadata">{notice}</p>}
           </section>
         </div>
         <div className="builder-foot">
           <button className="btn ghost" onClick={onClose}>Close</button>
-          <button className="btn primary" onClick={connect}>Connect org</button>
+          {status?.connected && (
+            <button className="btn secondary" onClick={() => void disconnect()}>Disconnect</button>
+          )}
+          <button className="btn primary" onClick={() => void connect()} disabled={connecting}>
+            {connecting ? 'Waiting for sign-in…' : 'Connect org'}
+          </button>
         </div>
       </aside>
     </div>
@@ -372,6 +479,76 @@ export default function App() {
   const [connectionsOpen, setConnectionsOpen] = useState(() => query.get('connections') === '1');
   const [connections, setConnections] = useState<Connection[]>(initialConnections);
   const [running, setRunning] = useState(false);
+  const [currentTest, setCurrentTest] = useState<TestCase>(testCase);
+  const [currentPath, setCurrentPath] = useState<string | undefined>(undefined);
+  const [projectErrors, setProjectErrors] = useState<string[]>(
+    validation.valid ? [] : validation.errors,
+  );
+  const [projectNotice, setProjectNotice] = useState('');
+  const [captureDraft, setCaptureDraft] = useState<DraftResult | undefined>(undefined);
+
+  useEffect(() => {
+    if (!window.orgsaathi) return;
+    return window.orgsaathi.onCaptureSnapshot((raw) => {
+      const snapshot = raw as ElementSnapshot;
+      const resolution = resolveField(snapshot, leadMetadata);
+      setCaptureDraft(buildDraftStep(snapshot, resolution, leadMetadata));
+      setBuilderOpen(true);
+    });
+  }, []);
+
+  const addCaptureDraft = (value: string, passed: boolean) => {
+    if (captureDraft) {
+      const step = draftToUiStep(captureDraft, value, passed);
+      setSteps((cur) => [...cur, step]);
+      setSelectedId(step.id);
+    }
+    setBuilderOpen(false);
+  };
+
+  const openProject = async () => {
+    if (!window.orgsaathi) {
+      setProjectNotice('Opening files runs in the desktop app; this browser preview cannot.');
+      return;
+    }
+    const result = await window.orgsaathi.projectOpen();
+    if (!result.ok) {
+      setProjectErrors(result.error.split('\n'));
+      return;
+    }
+    if (!result.value) return;
+    const loaded = result.value.testCase as TestCase;
+    const loadedSteps = toUiSteps(loaded);
+    setCurrentTest(loaded);
+    setCurrentPath(result.value.path);
+    setSteps(loadedSteps);
+    setSelectedId((flatten(loadedSteps)[0] ?? loadedSteps[0])!.id);
+    setProjectErrors([]);
+    setProjectNotice(`Opened ${result.value.path}`);
+  };
+
+  const saveProject = async () => {
+    if (!window.orgsaathi) {
+      setProjectNotice('Saving files runs in the desktop app; this browser preview cannot.');
+      return;
+    }
+    const rebuild = (step: UiStep): CoreStep =>
+      ({
+        ...step.core,
+        ...(step.children ? { children: step.children.map(rebuild) } : {}),
+      }) as CoreStep;
+    const toSave: TestCase = { ...currentTest, steps: steps.map(rebuild) };
+    const result = await window.orgsaathi.projectSave(toSave, currentPath);
+    if (!result.ok) {
+      setProjectErrors(result.error.split('\n'));
+      return;
+    }
+    if (!result.value) return;
+    setCurrentTest(toSave);
+    setCurrentPath(result.value.path);
+    setProjectErrors([]);
+    setProjectNotice(`Saved ${result.value.path}`);
+  };
 
   const flat = useMemo(() => flatten(steps), [steps]);
   const passed = flat.filter((s) => s.status === 'passed').length;
@@ -440,6 +617,12 @@ export default function App() {
           <span className="env-pill"><span className="dot" /> DemoEnv · Sandbox</span>
         </div>
         <div className="header-actions">
+          <button className="btn secondary" onClick={() => void openProject()}>
+            <Icon d={I.files} size={14} /> Open
+          </button>
+          <button className="btn secondary" onClick={() => void saveProject()}>
+            <Icon d={I.check} size={14} /> Save
+          </button>
           <button className="btn secondary" onClick={() => setConnectionsOpen(true)}>
             <Icon d={I.cloud} size={14} /> Connections
           </button>
@@ -496,8 +679,8 @@ export default function App() {
         <main className="editor">
           <div className="editor-head">
             <div>
-              <h1>{testCase.name}</h1>
-              <p>Sales · Connection {testCase.connection ?? 'DemoEnv'} · Environment Profile: Sandbox</p>
+              <h1>{currentTest.name}</h1>
+              <p>Sales · Connection {currentTest.connection ?? 'DemoEnv'} · Environment Profile: Sandbox{currentPath ? ` · ${currentPath}` : ''}</p>
             </div>
             <div className="editor-tabs">
               <button className="tab active">Step Settings</button>
@@ -506,11 +689,12 @@ export default function App() {
             </div>
           </div>
 
-          {!validation.valid && (
+          {projectNotice && <p className="hint metadata">{projectNotice}</p>}
+          {projectErrors.length > 0 && (
             <section className="validation-errors" role="alert">
               <strong>This test file has problems</strong>
               <ul>
-                {validation.errors.map((error) => (
+                {projectErrors.map((error) => (
                   <li key={error}>{error}</li>
                 ))}
               </ul>
@@ -590,14 +774,20 @@ export default function App() {
         <span className="status-item"><span className="dot" /> DemoEnv · Sandbox</span>
         <span className="status-item"><Icon d={I.branch} size={13} /> main</span>
         <span className="status-item">
-          {validation.valid ? '0 problems' : `${validation.errors.length} problems`}
+          {projectErrors.length === 0 ? '0 problems' : `${projectErrors.length} problems`}
         </span>
         <span className="status-spacer" />
         <span className="status-item"><Icon d={I.cloud} size={14} /> Cloud Runner: not connected</span>
         <span className="status-item ai"><Icon d={I.sparkle} size={13} /> AI Assistant</span>
       </footer>
 
-      {builderOpen && <StepBuilderPanel onClose={() => setBuilderOpen(false)} />}
+      {builderOpen && (
+        <StepBuilderPanel
+          draft={captureDraft}
+          onClose={() => setBuilderOpen(false)}
+          onAdd={addCaptureDraft}
+        />
+      )}
       {paletteOpen && (
         <PalettePanel onClose={() => setPaletteOpen(false)} onPick={addFromPalette} />
       )}

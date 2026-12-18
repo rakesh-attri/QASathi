@@ -157,7 +157,7 @@ test("collector script is valid JS with the expected shape", () => {
 });
 
 test("object-prefixed UI label resolves to bare metadata label", () => {
-  const metadata = {
+  const metadata: OrgMetadata = {
     objects: [
       {
         apiName: "Lead",
@@ -170,7 +170,7 @@ test("object-prefixed UI label resolves to bare metadata label", () => {
     ],
   };
   const result = resolveField(
-    { label: "Lead Status", role: "combobox", tagName: "input", pageContext: { objectApiName: "Lead", screen: "New" } },
+    { label: "Lead Status", role: "combobox", tagName: "input", componentAncestry: [], pageContext: { objectApiName: "Lead", screen: "New" } },
     metadata,
   );
   assert.equal(result.status, "resolved");

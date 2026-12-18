@@ -18,6 +18,7 @@ Salesforce password or security token.
    ```text
    https://localhost:1717/callback
    https://localhost
+   http://localhost:1717/callback
    ```
 
    Salesforce matches the redirect URI against these values exactly, including

@@ -1,0 +1,233 @@
+import {
+  SalesforceRestClient,
+  buildAuthorizationUrl,
+  deriveCodeChallenge,
+  exchangeAuthorizationCode,
+  generateCodeVerifier,
+  generateOAuthState,
+  refreshAccessToken,
+  startLoopbackCallbackServer,
+  type FetchLike,
+  type LoopbackCallbackServer,
+  type ObjectDescribe,
+  type SalesforceEnvironment,
+} from '@orgsaathi/salesforce';
+
+/**
+ * Default OAuth redirect URI for the desktop sign-in.
+ *
+ * The loopback callback server speaks plain HTTP on 127.0.0.1, so the
+ * redirect URI must be an http://localhost value, and that exact value
+ * must be present in the External Client App's Callback URL list.
+ * (docs/oauth-setup.md lists https:// values, which suit the manual
+ * copy-the-code proof; for in-app sign-in add this http://localhost
+ * line to the callback list as well. Salesforce matches redirect URIs
+ * exactly, including scheme and trailing slash.)
+ */
+export const DEFAULT_REDIRECT_URI = 'http://localhost:1717/callback';
+
+export interface StoredConnection {
+  clientId: string;
+  environment: SalesforceEnvironment;
+  instanceUrl: string;
+  refreshToken: string;
+}
+
+/**
+ * Persistence for the refresh token. Implementations must encrypt at
+ * rest (Electron safeStorage in the real app). `save` returns false
+ * when secure storage is unavailable; the service then keeps the
+ * refresh token in memory only and warns — it never falls back to
+ * plaintext on disk.
+ */
+export interface TokenStorage {
+  load(): StoredConnection | null;
+  save(connection: StoredConnection): boolean;
+  clear(): void;
+}
+
+export interface SalesforceServiceDeps {
+  openExternal: (url: string) => Promise<void>;
+  storage: TokenStorage;
+  fetch?: FetchLike;
+  startLoopback?: (options: {
+    expectedState: string;
+    port: number;
+    path: string;
+  }) => Promise<LoopbackCallbackServer>;
+}
+
+export interface ConnectOptions {
+  clientId: string;
+  environment: SalesforceEnvironment;
+  /** Overrides DEFAULT_REDIRECT_URI. Must match an app Callback URL exactly. */
+  redirectUri?: string;
+}
+
+export interface ConnectionStatus {
+  connected: boolean;
+  instanceUrl?: string;
+  environment?: SalesforceEnvironment;
+  /** Where the refresh token lives: OS-encrypted, memory only, or absent. */
+  refreshTokenStored: 'safe-storage' | 'memory-only' | 'none';
+  warning?: string;
+}
+
+const MEMORY_ONLY_WARNING =
+  'Secure storage is unavailable on this system, so the sign-in is kept in memory only and will end when OrgSaathi closes.';
+
+/**
+ * Owns the Salesforce OAuth session in the main process.
+ *
+ * Sign-in is the authorization-code flow with PKCE: the system browser
+ * opens Salesforce's own login page, Salesforce redirects to the local
+ * loopback callback, and the code is exchanged with the PKCE verifier.
+ * The access token lives in memory only; the refresh token is stored
+ * OS-encrypted through TokenStorage. Tokens are never logged or sent
+ * to the renderer.
+ */
+export class SalesforceService {
+  readonly #deps: SalesforceServiceDeps;
+  #accessToken: string | null = null;
+  #connection: StoredConnection | null;
+  #persisted: boolean;
+
+  constructor(deps: SalesforceServiceDeps) {
+    this.#deps = deps;
+    this.#connection = deps.storage.load();
+    this.#persisted = this.#connection !== null;
+  }
+
+  status(): ConnectionStatus {
+    if (!this.#connection) {
+      return { connected: false, refreshTokenStored: 'none' };
+    }
+    return {
+      connected: true,
+      instanceUrl: this.#connection.instanceUrl,
+      environment: this.#connection.environment,
+      refreshTokenStored: this.#persisted ? 'safe-storage' : 'memory-only',
+      ...(this.#persisted ? {} : { warning: MEMORY_ONLY_WARNING }),
+    };
+  }
+
+  async connect(options: ConnectOptions): Promise<ConnectionStatus> {
+    const clientId = options.clientId.trim();
+    if (!clientId) {
+      throw new Error('Enter the Consumer Key (client ID) from your External Client App first.');
+    }
+    const redirectUri = options.redirectUri?.trim() || DEFAULT_REDIRECT_URI;
+    const { port, path } = parseLoopbackRedirect(redirectUri);
+
+    const codeVerifier = generateCodeVerifier();
+    const state = generateOAuthState();
+    const authorizeUrl = buildAuthorizationUrl({
+      environment: options.environment,
+      clientId,
+      redirectUri,
+      codeChallenge: deriveCodeChallenge(codeVerifier),
+      state,
+      scopes: ['api', 'refresh_token'],
+    });
+
+    const startLoopback = this.#deps.startLoopback ?? startLoopbackCallbackServer;
+    const server = await startLoopback({ expectedState: state, port, path });
+    try {
+      await this.#deps.openExternal(authorizeUrl);
+      const { code } = await server.waitForCode();
+      const tokens = await exchangeAuthorizationCode({
+        environment: options.environment,
+        clientId,
+        redirectUri,
+        code,
+        codeVerifier,
+        ...(this.#deps.fetch ? { fetch: this.#deps.fetch } : {}),
+      });
+      if (!tokens.refreshToken) {
+        throw new Error(
+          'Salesforce did not return a refresh token. Check that the refresh_token scope is selected on the app.',
+        );
+      }
+      this.#accessToken = tokens.accessToken;
+      this.#connection = {
+        clientId,
+        environment: options.environment,
+        instanceUrl: tokens.instanceUrl,
+        refreshToken: tokens.refreshToken,
+      };
+      this.#persisted = this.#deps.storage.save(this.#connection);
+      return this.status();
+    } finally {
+      await server.close().catch(() => undefined);
+    }
+  }
+
+  disconnect(): ConnectionStatus {
+    this.#accessToken = null;
+    this.#connection = null;
+    this.#persisted = false;
+    this.#deps.storage.clear();
+    return this.status();
+  }
+
+  async describeObject(objectApiName: string): Promise<ObjectDescribe> {
+    const client = await this.#restClient();
+    try {
+      return await client.describeObject(objectApiName);
+    } catch (error) {
+      // Access tokens expire; refresh once and retry before giving up.
+      if (!isUnauthorized(error) || !this.#connection) throw error;
+      this.#accessToken = null;
+      const retryClient = await this.#restClient();
+      return retryClient.describeObject(objectApiName);
+    }
+  }
+
+  async #restClient(): Promise<SalesforceRestClient> {
+    if (!this.#connection) {
+      throw new Error('No Salesforce org is connected yet. Connect an org first.');
+    }
+    if (!this.#accessToken) {
+      const tokens = await refreshAccessToken({
+        environment: this.#connection.environment,
+        clientId: this.#connection.clientId,
+        refreshToken: this.#connection.refreshToken,
+        ...(this.#deps.fetch ? { fetch: this.#deps.fetch } : {}),
+      });
+      this.#accessToken = tokens.accessToken;
+      // Refresh token rotation: persist the replacement when one is issued.
+      if (tokens.refreshToken && tokens.refreshToken !== this.#connection.refreshToken) {
+        this.#connection = { ...this.#connection, refreshToken: tokens.refreshToken };
+        this.#persisted = this.#deps.storage.save(this.#connection);
+      }
+    }
+    return new SalesforceRestClient({
+      instanceUrl: this.#connection.instanceUrl,
+      accessToken: this.#accessToken,
+      ...(this.#deps.fetch ? { fetch: this.#deps.fetch } : {}),
+    });
+  }
+}
+
+function isUnauthorized(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    (error as { status?: unknown }).status === 401
+  );
+}
+
+function parseLoopbackRedirect(redirectUri: string): { port: number; path: string } {
+  let url: URL;
+  try {
+    url = new URL(redirectUri);
+  } catch {
+    throw new Error(`Redirect URI is not a valid URL: ${redirectUri}`);
+  }
+  if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
+    throw new Error('Redirect URI must point at localhost so OrgSaathi can receive the sign-in callback.');
+  }
+  const port = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
+  return { port, path: url.pathname || '/callback' };
+}

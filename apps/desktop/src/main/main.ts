@@ -1,9 +1,76 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, WebContentsView, desktopCapturer, ipcMain, screen } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { registerServiceIpc } from './ipc';
 
 const isDev = process.env.ORGSAATHI_DEV === '1';
-const screenshotPath = process.env.ORGSAATHI_SCREENSHOT;
+const captureDemo = process.env.ORGSAATHI_CAPTURE_DEMO === '1';
+const screenshotPath =
+  process.env.ORGSAATHI_SCREENSHOT ??
+  (captureDemo
+    ? path.join(__dirname, '..', 'screenshots', 'capture-proof.png')
+    : undefined);
+
+let mainWindow: BrowserWindow | undefined;
+let captureView: WebContentsView | undefined;
+let lastSnapshotKey = '';
+let lastSnapshotAt = 0;
+
+function layoutCaptureView(): void {
+  if (!mainWindow || !captureView) return;
+  const { width, height } = mainWindow.getContentBounds();
+  // Leave the right-hand Step Builder draft panel (400px) uncovered.
+  captureView.setBounds({
+    x: 330,
+    y: 56,
+    width: Math.max(320, width - 330 - 400),
+    height: Math.max(320, height - 56 - 28),
+  });
+}
+
+async function collectorScript(): Promise<string> {
+  // @orgsaathi/capture is ESM-only and the main process compiles to
+  // CommonJS, so load it with a native dynamic import by file URL.
+  const entry = pathToFileURL(
+    path.join(__dirname, '..', '..', '..', 'packages', 'capture', 'dist', 'index.js'),
+  ).toString();
+  const nativeImport = new Function('specifier', 'return import(specifier)') as (
+    specifier: string,
+  ) => Promise<{ COLLECTOR_SCRIPT: string }>;
+  const capture = await nativeImport(entry);
+  return capture.COLLECTOR_SCRIPT;
+}
+
+async function startCapture(url: string): Promise<void> {
+  if (!mainWindow) return;
+  if (!captureView) {
+    captureView = new WebContentsView({
+      webPreferences: {
+        preload: path.join(__dirname, 'capture-preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    mainWindow.contentView.addChildView(captureView);
+    captureView.webContents.on('did-finish-load', () => {
+      void collectorScript().then((script) =>
+        captureView?.webContents.executeJavaScript(script),
+      );
+    });
+  }
+  layoutCaptureView();
+  await captureView.webContents.loadURL(url);
+  await captureView.webContents.executeJavaScript(await collectorScript());
+}
+
+function stopCapture(): void {
+  if (mainWindow && captureView) {
+    mainWindow.contentView.removeChildView(captureView);
+  }
+  captureView = undefined;
+}
 
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
@@ -22,6 +89,8 @@ function createWindow(): BrowserWindow {
       sandbox: true,
     },
   });
+  mainWindow = win;
+  win.on('resize', layoutCaptureView);
 
   if (isDev) {
     void win.loadURL('http://127.0.0.1:5173');
@@ -33,7 +102,44 @@ function createWindow(): BrowserWindow {
     void win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { query });
   }
 
-  if (screenshotPath) {
+  if (captureDemo && screenshotPath) {
+    win.webContents.once('did-finish-load', () => {
+      void (async () => {
+        const mockUrl = pathToFileURL(
+          path.join(__dirname, '..', 'mock', 'lead-new.html'),
+        ).toString();
+        await startCapture(mockUrl);
+        // Right-click the Lead Status field inside its shadow root.
+        await captureView?.webContents.executeJavaScript(`(() => {
+          const host = document.querySelector('mock-field[data-label="Lead Status"]');
+          const control = host.shadowRoot.querySelector('select');
+          control.focus();
+          control.dispatchEvent(new MouseEvent('contextmenu', {
+            bubbles: true, composed: true, cancelable: true,
+          }));
+        })()`);
+        // Let the snapshot reach the renderer and the draft panel paint.
+        await new Promise((resolve) => setTimeout(resolve, 1600));
+        // capturePage on the renderer cannot composite the child
+        // WebContentsView, so capture the whole screen instead.
+        win.show();
+        win.focus();
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const display = screen.getPrimaryDisplay();
+        const sources = await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: {
+            width: Math.round(display.size.width * display.scaleFactor),
+            height: Math.round(display.size.height * display.scaleFactor),
+          },
+        });
+        const image = sources[0]?.thumbnail ?? (await win.webContents.capturePage());
+        fs.mkdirSync(path.dirname(screenshotPath), { recursive: true });
+        fs.writeFileSync(screenshotPath, image.toPNG());
+        app.quit();
+      })();
+    });
+  } else if (screenshotPath) {
     win.webContents.once('did-finish-load', () => {
       // Give React a moment to paint before capturing proof.
       setTimeout(() => {
@@ -58,7 +164,29 @@ ipcMain.handle('app:get-info', () => ({
   platform: process.platform,
 }));
 
+ipcMain.handle('capture:start', async (_event, url: string) => {
+  await startCapture(url);
+  return { ok: true };
+});
+
+ipcMain.handle('capture:stop', () => {
+  stopCapture();
+  return { ok: true };
+});
+
+// Snapshots arrive from the embedded view preload. The collector posts
+// each capture twice (postMessage and CustomEvent), so de-duplicate.
+ipcMain.on('capture:snapshot', (_event, snapshot: { label?: string }) => {
+  const key = JSON.stringify(snapshot);
+  const now = Date.now();
+  if (key === lastSnapshotKey && now - lastSnapshotAt < 500) return;
+  lastSnapshotKey = key;
+  lastSnapshotAt = now;
+  mainWindow?.webContents.send('capture:snapshot', snapshot);
+});
+
 void app.whenReady().then(() => {
+  registerServiceIpc();
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

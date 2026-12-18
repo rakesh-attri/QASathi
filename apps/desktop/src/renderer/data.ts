@@ -5,6 +5,7 @@ import {
   type ValidationResult,
 } from '@orgsaathi/core';
 import type { StepTypeDefinition } from '@orgsaathi/palette';
+import type { DraftResult, OrgMetadata } from '@orgsaathi/capture';
 import bundledTestCase from './create-and-convert-lead.testcase.json';
 
 export type StepStatus = 'passed' | 'pending' | 'running';
@@ -30,6 +31,7 @@ export interface Connection {
   name: string;
   environment: 'Production' | 'Sandbox';
   status: 'Connected' | 'Not connected' | 'Awaiting sign-in';
+  instanceUrl?: string;
 }
 
 /**
@@ -61,6 +63,11 @@ function toUiStep(step: CoreStep, fallbackId: string): UiStep {
 export const initialSteps: UiStep[] = testCase.steps.map((step, i) =>
   toUiStep(step, `step-${i + 1}`),
 );
+
+/** Convert a loaded test case into checklist steps. */
+export function toUiSteps(loaded: TestCase): UiStep[] {
+  return loaded.steps.map((step, i) => toUiStep(step, `step-${i + 1}`));
+}
 
 export function countSteps(steps: UiStep[]): number {
   return steps.reduce((n, s) => n + 1 + (s.children ? countSteps(s.children) : 0), 0);
@@ -166,4 +173,61 @@ export function draftStepFromPalette(definition: StepTypeDefinition): UiStep {
     status: 'pending',
     ...(children ? { children } : {}),
   };
+}
+
+/**
+ * Bundled Lead metadata for Step Builder capture resolution. In the
+ * full product this comes from the connected org's Describe cache;
+ * note the metadata label for Status is bare ("Status") while the
+ * Lightning UI label is object-prefixed ("Lead Status").
+ */
+export const leadMetadata: OrgMetadata = {
+  objects: [
+    {
+      apiName: 'Lead',
+      label: 'Lead',
+      fields: [
+        {
+          apiName: 'Status',
+          label: 'Status',
+          type: 'picklist',
+          picklistValues: ['New', 'Working - Contacted', 'Nurturing', 'Qualified'],
+        },
+        { apiName: 'LastName', label: 'Last Name', type: 'string', required: true },
+        { apiName: 'Company', label: 'Company', type: 'string', required: true },
+        { apiName: 'Email', label: 'Email', type: 'email' },
+        { apiName: 'Phone', label: 'Phone', type: 'phone' },
+      ],
+    },
+  ],
+};
+
+/** Convert a captured draft step into a checklist step. */
+export function draftToUiStep(draft: DraftResult, value: string, passed: boolean): UiStep {
+  draftCounter += 1;
+  const id = `capture-${draftCounter}`;
+  const step = draft.step;
+  let core: Record<string, unknown>;
+  if (step.type === 'ui.click') {
+    core = { id, type: 'ui.click', label: step.label ?? '' };
+  } else if (step.type === 'ui.assert') {
+    core = {
+      id,
+      type: 'ui.readAssert',
+      object: step.object ?? '',
+      field: step.field ?? '',
+      fieldLabel: step.label,
+      expected: value,
+    };
+  } else {
+    core = {
+      id,
+      type: 'ui.setField',
+      object: step.object ?? '',
+      field: step.field ?? '',
+      fieldLabel: step.label,
+      value,
+    };
+  }
+  return { id, core: core as unknown as CoreStep, status: passed ? 'passed' : 'pending' };
 }

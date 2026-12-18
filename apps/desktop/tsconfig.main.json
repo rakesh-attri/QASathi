@@ -1,1 +1,24 @@
-{"compilerOptions":{"esModuleInterop":true,"exactOptionalPropertyTypes":true,"forceConsistentCasingInFileNames":true,"lib":["ES2022"],"module":"CommonJS","moduleResolution":"node","outDir":"dist-electron","rootDir":"src/main","skipLibCheck":true,"strict":true,"target":"ES2022","types":["node"]},"include":["src/main"]}
+{
+  "compilerOptions": {
+    "esModuleInterop": true,
+    "exactOptionalPropertyTypes": true,
+    "forceConsistentCasingInFileNames": true,
+    "lib": [
+      "ES2022",
+      "DOM"
+    ],
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "outDir": "dist-electron",
+    "rootDir": "src/main",
+    "skipLibCheck": true,
+    "strict": true,
+    "target": "ES2022",
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "src/main"
+  ]
+}
