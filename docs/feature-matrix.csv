@@ -1,0 +1,64 @@
+feature,area,priority,original,clone,notes
+Windows desktop app with installer and auto-update,platform,must,yes,no,Electron NSIS installer code-signed
+Connect Salesforce org via OAuth,connections,must,yes,no,sandbox dev prod with warning
+Multiple org connections and environments,connections,must,yes,no,
+Persona testing by profile and permission set,connections,should,yes,no,
+Studio 3-pane layout tree editor checklist,studio,must,yes,no,signature layout pattern own colours
+Test project folders and test case tree,studio,must,yes,no,
+Step editor form per step type,studio,must,yes,no,
+Steps as plain-English checklist,studio,must,yes,no,
+Clone rename disable group delete steps,studio,must,yes,no,
+Reusable callable tests,studio,should,yes,no,
+Variables passed between steps,studio,must,yes,no,
+Step Builder capture panel,step builder,must,yes,no,embedded browser in app
+Right-click Add to Test Case,step builder,must,yes,no,
+Draft step auto-filled from metadata,step builder,must,yes,no,core mechanism
+Add and Add & Do,step builder,must,yes,no,
+Metadata-based field identification,locators,must,yes,no,object plus field API name first
+LWC component support,locators,must,yes,no,locator layer equivalent to build
+Visualforce and Aura support,locators,should,yes,no,page objects
+Page Objects for custom pages,locators,should,yes,no,
+Related lists and list views,locators,should,yes,no,
+Frames nested frames and tables,locators,should,yes,no,
+Drag-drop step palette 100+ steps,palette,should,yes,no,MVP subset first
+Low-code authoring,authoring,must,yes,no,
+Pro-code custom test steps,authoring,should,yes,no,JavaScript escape hatch
+Flexible logic loops conditions waits,authoring,should,yes,no,
+Setup and teardown tests,authoring,should,yes,no,
+On-screen navigation step,steps,must,yes,no,
+Set field click select lookup steps,steps,must,yes,no,
+UI assert step,steps,must,yes,no,
+Create Read SOQL Update Delete API steps,api-data,must,yes,no,
+UI plus API plus data assert in one test,api-data,must,yes,no,
+Data-driven CSV Excel database,api-data,should,yes,no,
+Bulk test data generation,api-data,could,yes,no,
+External API email database checks,api-data,could,yes,no,
+Run Debug and Builder modes,execution,must,yes,no,
+Breakpoints and step forward backward,execution,should,yes,no,
+Live executions view with progress,execution,must,yes,no,
+Screenshot per step and on failure,execution,must,yes,no,
+Skip on error handling,execution,should,yes,no,
+Cross-browser Chrome Firefox Edge,execution,should,yes,no,Chromium first
+Report export and run history,reporting,must,yes,no,
+CLI runner for CI,integrations,should,yes,no,
+Jenkins GitLab GitHub Azure DevOps,integrations,could,yes,no,
+Copado Gearset Flosum DevOps Center,integrations,could,yes,no,
+Jira and TestRail integration,integrations,could,yes,no,
+Git version control for tests,integrations,should,yes,no,JSON test format
+Test plans suites cycles,management,should,yes,no,Manager equivalent inside app
+Defect tracking,management,could,yes,no,
+Dashboards execution and coverage,management,should,yes,no,
+Scheduling and notifications,management,could,yes,no,
+Cloud parallel execution grid,grid,could,yes,no,own cloud runners later phase
+Smart split retry consolidate results,grid,could,yes,no,
+AI test authoring plain language,ai,could,yes,no,
+AI field mapping,ai,should,yes,no,
+AI self-healing locators,ai,could,yes,no,
+Salesforce AI agents agent testing,ai,could,yes,no,
+MCP server for AI assistants,ai,could,yes,no,
+20+ Salesforce clouds coverage,coverage,could,yes,no,Sales Service first then expand
+CPQ Revenue Cloud support,coverage,could,yes,no,
+Non-Salesforce apps ServiceNow Dynamics,coverage,could,yes,no,far later
+Open source release with public repository and docs,business,must,no,no,full tool free and open source
+Original brand name logo colours,business,must,yes,skip,never copied own brand only
+Original customer network and content,business,must,yes,skip,not clonable

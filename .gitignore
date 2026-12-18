@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+out/
+release/
+*.exe
+*.msi
+
+# Electron / Playwright
+.playwright/
+test-results/
+playwright-report/
+
+# Local data and secrets — never commit these
+.env
+.env.*
+!.env.example
+*.local.json
+orgsaathi-data/
+screenshots/local/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
