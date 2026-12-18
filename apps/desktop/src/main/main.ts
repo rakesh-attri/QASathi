@@ -99,6 +99,11 @@ function createWindow(): BrowserWindow {
     if (process.env.ORGSAATHI_OPEN_BUILDER === '1') query.builder = '1';
     if (process.env.ORGSAATHI_OPEN_PALETTE === '1') query.palette = '1';
     if (process.env.ORGSAATHI_OPEN_CONNECTIONS === '1') query.connections = '1';
+    if (process.env.ORGSAATHI_OPEN_EXPLORER === '1') query.explorer = '1';
+    if (process.env.ORGSAATHI_DEMO_TM === '1') {
+      query.plans = '1';
+      query.demoTm = '1';
+    }
     void win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { query });
   }
 

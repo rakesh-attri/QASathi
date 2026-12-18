@@ -51,3 +51,17 @@ dialogs; files are checked with the core validator on load and save.
 
 Security defaults: context isolation on, node integration off,
 sandboxed renderer, minimal typed preload bridge.
+
+## Org metadata and Org Explorer
+
+Metadata is fetched automatically after a successful connect: describe
+global first, then object describes in background batches (history,
+share, feed and change-event shadow objects are skipped), with
+progress shown in the status bar and the Org Explorer. The cache is
+persisted as JSON in `userData/metadata-cache`, keyed by instance URL
+and API version; on restart it loads instantly and re-fetches only
+when stale (older than 24 hours) or when you click Refresh Metadata.
+Step Builder capture resolves against the fetched metadata, falling
+back to bundled demo metadata (with a visible note) before the first
+fetch. For screenshots without an org, run with
+`ORGSAATHI_DEMO_METADATA=1 ORGSAATHI_OPEN_EXPLORER=1`.

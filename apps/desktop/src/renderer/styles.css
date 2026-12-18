@@ -316,3 +316,30 @@ input, select { font: inherit; }
 .connection-status { margin-left: auto; color: var(--primary-dark); font-weight: 600; font-size: 12px; }
 
 .field > span { text-transform: capitalize; }
+
+/* ---------- Org Explorer ---------- */
+.explorer-search { margin: 0 0 14px; }
+.metadata-progress { margin-bottom: 14px; }
+.explorer-progress { margin: 10px 0 4px; }
+.explorer-tree { display: flex; flex-direction: column; gap: 10px; }
+.explorer-object {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow); overflow: hidden;
+}
+.explorer-object-head {
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+}
+.explorer-toggle {
+  flex: 1; display: flex; align-items: center; gap: 9px; text-align: left; font-size: 14px;
+}
+.explorer-api { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; color: var(--muted); }
+.explorer-add { padding: 6px 11px; font-size: 12px; }
+.field-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.field-table th {
+  text-align: left; padding: 7px 14px; color: var(--muted); font-size: 11px;
+  text-transform: uppercase; letter-spacing: 0.05em; background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.field-table td { padding: 7px 14px; border-top: 1px solid var(--border); vertical-align: top; }
+.field-values { color: var(--muted); }
+.required-mark { color: var(--danger); font-weight: 700; }

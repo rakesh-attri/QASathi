@@ -92,6 +92,8 @@ export interface TestCase {
 
 /** Implemented by the desktop app (Playwright) and by test fakes. */
 export interface UiDriver {
+  readMessage?(): Promise<string>;
+  readLabel?(step: { object?: string; field?: string }): Promise<string>;
   connect?(connection: string): Promise<void>;
   navigateScreen?(step: ScreenStep, variables: Readonly<Record<string, string>>): Promise<void>;
   setField(step: SetFieldStep): Promise<void>;
@@ -150,7 +152,11 @@ export interface RunOptions {
   ) => Promise<"continue" | "abort">;
   /** Continue with later steps after any failure. */
   skipOnError?: boolean;
-  initialVariables?: Record<string, string>;
+  initialVariables?: Record<string, unknown>;
+  /** Read a data file's text content (CSV/JSON). Injected so tests stay in memory. */
+  readFile?: (path: string) => Promise<string> | string;
+  /** Load a callable test by name/path for test.call steps. */
+  loadTest?: (name: string) => Promise<TestCase> | TestCase;
   /** Injectable clock for deterministic tests. */
   now?: () => number;
   onStepResult?: (result: StepResult) => void;

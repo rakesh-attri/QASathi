@@ -119,6 +119,8 @@ export function stepWording(step: Step): string {
       return `Fail the test: ${step.message}`;
     case 'utility.log':
       return `Log: ${step.message}`;
+    case 'test.call':
+      return `Call test ${step.test}`;
     case 'utility.customJs':
       return 'Run custom JavaScript step';
     default: {

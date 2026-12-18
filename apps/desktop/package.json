@@ -5,7 +5,8 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "@orgsaathi/capture": "*",
-    "@orgsaathi/salesforce": "*"
+    "@orgsaathi/salesforce": "*",
+    "@orgsaathi/test-management": "*"
   },
   "description": "OrgSaathi desktop app \u2014 Studio, Step Builder, Runner and Test Management for Salesforce test automation.",
   "devDependencies": {
@@ -22,8 +23,8 @@
   "name": "@orgsaathi/desktop",
   "private": true,
   "scripts": {
-    "prebuild": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/palette --workspace=@orgsaathi/capture --workspace=@orgsaathi/salesforce",
-    "pretypecheck": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/palette --workspace=@orgsaathi/capture --workspace=@orgsaathi/salesforce",
+    "prebuild": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/palette --workspace=@orgsaathi/capture --workspace=@orgsaathi/salesforce --workspace=@orgsaathi/test-management",
+    "pretypecheck": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/palette --workspace=@orgsaathi/capture --workspace=@orgsaathi/salesforce --workspace=@orgsaathi/test-management",
     "build": "vite build && tsc -p tsconfig.main.json",
     "build:renderer": "vite build",
     "dev": "vite",

@@ -55,6 +55,7 @@ const REQUIRED_STRINGS: Partial<Record<StepType, string[]>> = {
   'utility.fail': ['message'],
   'utility.log': ['message'],
   'utility.customJs': ['code'],
+  'test.call': ['test'],
 };
 
 /** Step types that must carry a `children` array. */

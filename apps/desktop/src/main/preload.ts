@@ -16,6 +16,43 @@ export interface SalesforceConnectionStatus {
   warning?: string;
 }
 
+export interface MetadataStatus {
+  phase: 'idle' | 'fetching' | 'ready' | 'error';
+  instanceUrl?: string;
+  apiVersion: string;
+  fetched: number;
+  total: number;
+  objectCount: number;
+  fieldCount: number;
+  fetchedAt?: string;
+  stale: boolean;
+  failures: string[];
+  error?: string;
+}
+
+export interface MetadataFieldPayload {
+  apiName: string;
+  label: string;
+  type: string;
+  picklistValues: string[];
+  required: boolean;
+  updateable: boolean;
+  createable: boolean;
+  referenceTo: string[];
+}
+
+export interface MetadataObjectPayload {
+  apiName: string;
+  label: string;
+  custom: boolean;
+  fields: MetadataFieldPayload[];
+}
+
+export interface MetadataPayload {
+  status: MetadataStatus;
+  objects: MetadataObjectPayload[];
+}
+
 export interface OpenedProject {
   path: string;
   testCase: unknown;
@@ -32,6 +69,11 @@ export interface OrgSaathiBridge {
   salesforceStatus(): Promise<IpcResult<SalesforceConnectionStatus>>;
   salesforceDisconnect(): Promise<IpcResult<SalesforceConnectionStatus>>;
   salesforceDescribeObject(objectApiName: string): Promise<IpcResult<unknown>>;
+  /** Org metadata: auto-fetched after connect, cached on disk per org. */
+  metadataStatus(): Promise<IpcResult<MetadataStatus>>;
+  metadataGet(): Promise<IpcResult<MetadataPayload>>;
+  metadataRefresh(): Promise<IpcResult<MetadataStatus>>;
+  onMetadataProgress(callback: (status: MetadataStatus) => void): () => void;
   /** Open/save a test case JSON file through native dialogs. Null value means cancelled. */
   projectOpen(): Promise<IpcResult<OpenedProject | null>>;
   projectSave(testCase: unknown, path?: string): Promise<IpcResult<{ path: string } | null>>;
@@ -40,6 +82,9 @@ export interface OrgSaathiBridge {
   stopCapture(): Promise<{ ok: boolean }>;
   /** Subscribe to field snapshots captured in the embedded browser. */
   onCaptureSnapshot(callback: (snapshot: unknown) => void): () => void;
+  /** Test Management state, persisted as JSON in userData by main. */
+  testManagementLoad(): Promise<IpcResult<unknown>>;
+  testManagementSave(state: unknown): Promise<IpcResult<{ saved: boolean }>>;
 }
 
 const bridge: OrgSaathiBridge = {
@@ -54,6 +99,17 @@ const bridge: OrgSaathiBridge = {
     ipcRenderer.invoke('salesforce:disconnect') as Promise<IpcResult<SalesforceConnectionStatus>>,
   salesforceDescribeObject: (objectApiName) =>
     ipcRenderer.invoke('salesforce:describe-object', objectApiName) as Promise<IpcResult<unknown>>,
+  metadataStatus: () =>
+    ipcRenderer.invoke('metadata:status') as Promise<IpcResult<MetadataStatus>>,
+  metadataGet: () =>
+    ipcRenderer.invoke('metadata:get') as Promise<IpcResult<MetadataPayload>>,
+  metadataRefresh: () =>
+    ipcRenderer.invoke('metadata:refresh') as Promise<IpcResult<MetadataStatus>>,
+  onMetadataProgress: (callback: (status: MetadataStatus) => void) => {
+    const listener = (_event: unknown, status: MetadataStatus) => callback(status);
+    ipcRenderer.on('metadata:progress', listener);
+    return () => ipcRenderer.removeListener('metadata:progress', listener);
+  },
   projectOpen: () =>
     ipcRenderer.invoke('project:open') as Promise<IpcResult<OpenedProject | null>>,
   projectSave: (testCase, path) =>
@@ -68,6 +124,12 @@ const bridge: OrgSaathiBridge = {
     ipcRenderer.on('capture:snapshot', listener);
     return () => ipcRenderer.removeListener('capture:snapshot', listener);
   },
+  testManagementLoad: () =>
+    ipcRenderer.invoke('test-management:load') as Promise<IpcResult<unknown>>,
+  testManagementSave: (state: unknown) =>
+    ipcRenderer.invoke('test-management:save', state) as Promise<
+      IpcResult<{ saved: boolean }>
+    >,
 };
 
 contextBridge.exposeInMainWorld('orgsaathi', bridge);

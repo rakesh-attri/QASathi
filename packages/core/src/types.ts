@@ -272,6 +272,16 @@ export interface LogStep extends StepBase {
   message: string;
 }
 
+export interface CallTestStep extends StepBase {
+  type: 'test.call';
+  /** Name or path of the callable test, resolved by the Runner's test loader. */
+  test: string;
+  /** Input variables passed to the called test. */
+  inputs?: FieldValues;
+  /** Called-test variable name -> variable name in this test. */
+  output?: OutputMapping;
+}
+
 export interface CustomJsStep extends StepBase {
   type: 'utility.customJs';
   code: string;
@@ -314,7 +324,8 @@ export type Step =
   | CommentStep
   | FailStep
   | LogStep
-  | CustomJsStep;
+  | CustomJsStep
+  | CallTestStep;
 
 export type StepType = Step['type'];
 
@@ -357,6 +368,7 @@ export const KNOWN_STEP_TYPES: readonly StepType[] = [
   'utility.fail',
   'utility.log',
   'utility.customJs',
+  'test.call',
 ];
 
 /** A parsed OrgSaathi test file. */

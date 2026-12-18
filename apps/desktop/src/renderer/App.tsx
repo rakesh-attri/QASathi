@@ -13,6 +13,7 @@ import {
   type ElementSnapshot,
 } from '@orgsaathi/capture';
 import {
+  apiCreateStepFromObject,
   draftStepFromPalette,
   draftToUiStep,
   leadMetadata,
@@ -20,12 +21,14 @@ import {
   initialSteps,
   testCase,
   testTree,
+  toOrgMetadata,
   toUiSteps,
   validation,
   type Connection,
   type TreeNode,
   type UiStep,
 } from './data';
+import TestManagementView from './TestManagementView';
 
 /* ---------- small inline icons (original, stroke style) ---------- */
 const I = {
@@ -158,8 +161,9 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function StepBuilderPanel({ draft, onClose, onAdd }: {
+function StepBuilderPanel({ draft, metadataNote, onClose, onAdd }: {
   draft?: DraftResult | undefined;
+  metadataNote?: string;
   onClose: () => void;
   onAdd: (value: string, passed: boolean) => void;
 }) {
@@ -228,6 +232,7 @@ function StepBuilderPanel({ draft, onClose, onAdd }: {
                     : 'Identified from org metadata — Lead.Status'}
                 </p>
                 {draft && <p className="hint">{draft.description}</p>}
+                {metadataNote && <p className="hint">{metadataNote}</p>}
               </>
             )}
           </section>
@@ -466,14 +471,169 @@ function ConnectionsPanel({ connections, onClose, onAdd }: {
   );
 }
 
+
+function OrgExplorer({ metadata, status, onRefresh, onAddApiCreate }: {
+  metadata: MetadataObjectPayload[];
+  status: MetadataStatus | null;
+  onRefresh: () => void;
+  onAddApiCreate: (object: MetadataObjectPayload) => void;
+}) {
+  const [search, setSearch] = useState('');
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({ Lead: true });
+  const query = search.trim().toLowerCase();
+  const visible = metadata.filter(
+    (object) =>
+      !query ||
+      object.apiName.toLowerCase().includes(query) ||
+      object.label.toLowerCase().includes(query) ||
+      object.fields.some(
+        (field) =>
+          field.apiName.toLowerCase().includes(query) ||
+          field.label.toLowerCase().includes(query),
+      ),
+  );
+  const fetching = status?.phase === 'fetching';
+  return (
+    <main className="editor explorer">
+      <div className="editor-head">
+        <div>
+          <h1>Org Explorer</h1>
+          <p>
+            {status && status.objectCount > 0
+              ? `${status.objectCount} objects · ${status.fieldCount} fields` +
+                (status.instanceUrl ? ` · ${status.instanceUrl}` : '') +
+                (status.fetchedAt
+                  ? ` · fetched ${new Date(status.fetchedAt).toLocaleString()}`
+                  : '') +
+                (status.stale ? ' · stale, refresh recommended' : '')
+              : 'Connect an org and its metadata is fetched automatically.'}
+          </p>
+        </div>
+        <button className="btn secondary" onClick={onRefresh} disabled={fetching}>
+          <Icon d={I.cloud} size={14} /> {fetching ? 'Fetching…' : 'Refresh Metadata'}
+        </button>
+      </div>
+
+      {fetching && status && (
+        <section className="editor-card metadata-progress">
+          <strong>Fetching org metadata… {status.fetched} of {status.total} objects</strong>
+          <div className="progress explorer-progress">
+            <span style={{ width: `${status.total ? (status.fetched / status.total) * 100 : 0}%` }} />
+          </div>
+          <p className="hint">Capture and the Explorer already work with the objects fetched so far.</p>
+        </section>
+      )}
+      {status?.phase === 'error' && (
+        <section className="validation-errors" role="alert">
+          <strong>Metadata fetch failed</strong>
+          <p>{status.error}</p>
+        </section>
+      )}
+      {status && status.failures.length > 0 && (
+        <p className="hint">
+          {status.failures.length} objects could not be described and were skipped:{' '}
+          {status.failures.slice(0, 6).join(', ')}
+          {status.failures.length > 6 ? '…' : ''}
+        </p>
+      )}
+
+      <div className="search explorer-search">
+        <Icon d={I.search} size={14} />
+        <input
+          placeholder="Search objects and fields"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      </div>
+
+      {visible.length === 0 ? (
+        <section className="editor-card">
+          <p className="hint">
+            {metadata.length === 0
+              ? 'No metadata yet. Connect an org from Connections and OrgSaathi fetches it automatically.'
+              : 'No objects or fields match that search.'}
+          </p>
+        </section>
+      ) : (
+        <div className="explorer-tree">
+          {visible.map((object) => (
+            <section key={object.apiName} className="explorer-object">
+              <div
+                className="explorer-object-head"
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('text/orgsaathi-object', object.apiName);
+                  e.dataTransfer.effectAllowed = 'copy';
+                }}
+                title="Drag onto the step checklist, or use Add API Create step"
+              >
+                <button
+                  className="explorer-toggle"
+                  onClick={() => setExpanded((cur) => ({ ...cur, [object.apiName]: !cur[object.apiName] }))}
+                  aria-label={`${expanded[object.apiName] ? 'Collapse' : 'Expand'} ${object.apiName}`}
+                >
+                  <span className={`chev ${expanded[object.apiName] ? 'open' : ''}`}>
+                    <Icon d={I.chevron} size={13} />
+                  </span>
+                  <strong>{object.label}</strong>
+                  <span className="explorer-api">{object.apiName}</span>
+                  {object.custom && <span className="planned-badge">Custom</span>}
+                  <span className="tree-badge">{object.fields.length} fields</span>
+                </button>
+                <button className="btn secondary explorer-add" onClick={() => onAddApiCreate(object)}>
+                  <Icon d={I.plus} size={13} /> Add API Create step
+                </button>
+              </div>
+              {expanded[object.apiName] && (
+                <table className="field-table">
+                  <thead>
+                    <tr><th>Field</th><th>API name</th><th>Type</th><th>Values / references</th></tr>
+                  </thead>
+                  <tbody>
+                    {object.fields
+                      .filter(
+                        (field) =>
+                          !query ||
+                          object.apiName.toLowerCase().includes(query) ||
+                          field.apiName.toLowerCase().includes(query) ||
+                          field.label.toLowerCase().includes(query),
+                      )
+                      .map((field) => (
+                        <tr key={field.apiName}>
+                          <td>
+                            {field.label}
+                            {field.required && <span className="required-mark" title="Required"> *</span>}
+                          </td>
+                          <td className="explorer-api">{field.apiName}</td>
+                          <td>{field.type}</td>
+                          <td className="field-values">
+                            {field.picklistValues.length > 0
+                              ? field.picklistValues.join(', ')
+                              : field.referenceTo.join(', ')}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              )}
+            </section>
+          ))}
+        </div>
+      )}
+    </main>
+  );
+}
+
 export default function App() {
-  const [rail, setRail] = useState('tests');
+  const query = new URLSearchParams(window.location.search);
+  const [rail, setRail] = useState(() =>
+    query.get('plans') === '1' ? 'plans' : query.get('explorer') === '1' ? 'explorer' : 'tests',
+  );
   const [testId, setTestId] = useState('lead-convert');
   const [steps, setSteps] = useState<UiStep[]>(initialSteps);
   const [selectedId, setSelectedId] = useState<string>(
     () => (flatten(initialSteps)[2] ?? initialSteps[0])!.id,
   );
-  const query = new URLSearchParams(window.location.search);
   const [builderOpen, setBuilderOpen] = useState(() => query.get('builder') === '1');
   const [paletteOpen, setPaletteOpen] = useState(() => query.get('palette') === '1');
   const [connectionsOpen, setConnectionsOpen] = useState(() => query.get('connections') === '1');
@@ -486,16 +646,70 @@ export default function App() {
   );
   const [projectNotice, setProjectNotice] = useState('');
   const [captureDraft, setCaptureDraft] = useState<DraftResult | undefined>(undefined);
+  const [metadata, setMetadata] = useState<MetadataObjectPayload[]>([]);
+  const [metadataStatus, setMetadataStatus] = useState<MetadataStatus | null>(null);
+  const [captureMetadataNote, setCaptureMetadataNote] = useState('');
+
+  useEffect(() => {
+    if (!window.orgsaathi) return;
+    let cancelled = false;
+    const loadMetadata = async () => {
+      const result = await window.orgsaathi?.metadataGet();
+      if (!cancelled && result?.ok) {
+        setMetadata(result.value.objects);
+        setMetadataStatus(result.value.status);
+      }
+    };
+    void loadMetadata();
+    const offProgress = window.orgsaathi.onMetadataProgress((status) => {
+      setMetadataStatus(status);
+      if (status.phase === 'ready') void loadMetadata();
+    });
+    return () => {
+      cancelled = true;
+      offProgress();
+    };
+  }, []);
 
   useEffect(() => {
     if (!window.orgsaathi) return;
     return window.orgsaathi.onCaptureSnapshot((raw) => {
       const snapshot = raw as ElementSnapshot;
-      const resolution = resolveField(snapshot, leadMetadata);
-      setCaptureDraft(buildDraftStep(snapshot, resolution, leadMetadata));
+      // Real fetched org metadata when available; bundled Lead metadata
+      // is only a fallback before the first connect/fetch completes.
+      const usingFetched = metadata.length > 0;
+      const orgMetadata = usingFetched ? toOrgMetadata(metadata) : leadMetadata;
+      setCaptureMetadataNote(
+        usingFetched
+          ? `Resolved against fetched org metadata (${metadata.length} objects).`
+          : 'No fetched org metadata yet — resolved against bundled demo metadata. Connect an org to fetch the real thing.',
+      );
+      const resolution = resolveField(snapshot, orgMetadata);
+      setCaptureDraft(buildDraftStep(snapshot, resolution, orgMetadata));
       setBuilderOpen(true);
     });
-  }, []);
+  }, [metadata]);
+
+  const refreshMetadata = async () => {
+    if (!window.orgsaathi) return;
+    const result = await window.orgsaathi.metadataRefresh();
+    if (result.ok) {
+      setMetadataStatus(result.value);
+      const payload = await window.orgsaathi.metadataGet();
+      if (payload.ok) setMetadata(payload.value.objects);
+    } else {
+      setMetadataStatus((cur) =>
+        cur ? { ...cur, phase: 'error', error: result.error } : cur,
+      );
+    }
+  };
+
+  const addApiCreateStep = (object: MetadataObjectPayload) => {
+    const step = apiCreateStepFromObject(object);
+    setSteps((cur) => [...cur, step]);
+    setSelectedId(step.id);
+    setProjectNotice(`Added API Create step for ${object.apiName}.`);
+  };
 
   const addCaptureDraft = (value: string, passed: boolean) => {
     if (captureDraft) {
@@ -654,6 +868,17 @@ export default function App() {
           </button>
         </nav>
 
+        {rail === 'plans' ? (
+          <TestManagementView demo={query.get('demoTm') === '1'} />
+        ) : rail === 'explorer' ? (
+          <OrgExplorer
+            metadata={metadata}
+            status={metadataStatus}
+            onRefresh={() => void refreshMetadata()}
+            onAddApiCreate={addApiCreateStep}
+          />
+        ) : (
+          <>
         <aside className="tree-pane">
           <div className="pane-head">
             <div className="tabs">
@@ -747,7 +972,24 @@ export default function App() {
           </section>
         </main>
 
-        <aside className="checklist">
+          </>
+        )}
+
+        <aside
+          className="checklist"
+          style={rail === 'plans' ? { display: 'none' } : undefined}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('text/orgsaathi-object')) e.preventDefault();
+          }}
+          onDrop={(e) => {
+            const apiName = e.dataTransfer.getData('text/orgsaathi-object');
+            const object = metadata.find((o) => o.apiName === apiName);
+            if (object) {
+              e.preventDefault();
+              addApiCreateStep(object);
+            }
+          }}
+        >
           <div className="pane-head">
             <div>
               <strong>Steps</strong>
@@ -776,6 +1018,14 @@ export default function App() {
         <span className="status-item">
           {projectErrors.length === 0 ? '0 problems' : `${projectErrors.length} problems`}
         </span>
+        <span className="status-item">
+          <Icon d={I.explorer} size={13} />{' '}
+          {metadataStatus?.phase === 'fetching'
+            ? `Metadata: fetching ${metadataStatus.fetched}/${metadataStatus.total} objects…`
+            : metadataStatus && metadataStatus.objectCount > 0
+              ? `Metadata: ${metadataStatus.objectCount} objects · ${metadataStatus.fieldCount} fields${metadataStatus.stale ? ' · stale' : ''}`
+              : 'Metadata: not fetched'}
+        </span>
         <span className="status-spacer" />
         <span className="status-item"><Icon d={I.cloud} size={14} /> Cloud Runner: not connected</span>
         <span className="status-item ai"><Icon d={I.sparkle} size={13} /> AI Assistant</span>
@@ -784,6 +1034,7 @@ export default function App() {
       {builderOpen && (
         <StepBuilderPanel
           draft={captureDraft}
+          metadataNote={captureMetadataNote}
           onClose={() => setBuilderOpen(false)}
           onAdd={addCaptureDraft}
         />

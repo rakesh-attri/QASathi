@@ -1,8 +1,11 @@
-import { app, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { TestCase } from '@orgsaathi/core';
 import { ProjectService } from './services/project-service';
+import { registerTestManagementIpc } from './test-management-ipc';
+import { demoMetadataObjects } from './services/demo-metadata';
+import { MetadataService, type MetadataStorage } from './services/metadata-service';
 import {
   SalesforceService,
   type ConnectOptions,
@@ -82,6 +85,26 @@ function createSafeTokenStorage(): TokenStorage {
   };
 }
 
+/** Metadata cache JSON files in userData, one per org + API version key. */
+function createMetadataStorage(): MetadataStorage {
+  const dir = path.join(app.getPath('userData'), 'metadata-cache');
+  const fileFor = (key: string) =>
+    path.join(dir, `${Buffer.from(key).toString('base64url')}.json`);
+  return {
+    load(key: string): string | null {
+      try {
+        return fs.readFileSync(fileFor(key), 'utf8');
+      } catch {
+        return null;
+      }
+    },
+    save(key: string, data: string): void {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(fileFor(key), data, { mode: 0o600 });
+    },
+  };
+}
+
 const TEST_CASE_FILTERS = [
   { name: 'OrgSaathi test case', extensions: ['json'] },
   { name: 'All files', extensions: ['*'] },
@@ -112,11 +135,43 @@ export function registerServiceIpc(): void {
     },
   });
 
+  const metadata = new MetadataService({
+    provider: salesforce,
+    storage: createMetadataStorage(),
+    onProgress: (status) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        win.webContents.send('metadata:progress', status);
+      }
+    },
+  });
+  if (process.env.ORGSAATHI_DEMO_METADATA === '1') {
+    metadata.seedDemo(demoMetadataObjects);
+  } else if (salesforce.status().connected) {
+    // Stored sign-in from a previous run: show cached metadata at once
+    // and re-fetch in the background when it is stale.
+    metadata.autoFetch();
+  }
+
   ipcMain.handle('salesforce:connect', (_event, options: ConnectOptions) =>
-    toResult(() => salesforce.connect(options)),
+    toResult(async () => {
+      const status = await salesforce.connect(options);
+      // Metadata is the heart of capture: fetch it right after login,
+      // in the background, with progress streamed to the renderer.
+      metadata.autoFetch();
+      return status;
+    }),
   );
   ipcMain.handle('salesforce:status', () => toResult(() => salesforce.status()));
-  ipcMain.handle('salesforce:disconnect', () => toResult(() => salesforce.disconnect()));
+  ipcMain.handle('salesforce:disconnect', () =>
+    toResult(() => {
+      const status = salesforce.disconnect();
+      metadata.clear();
+      return status;
+    }),
+  );
+  ipcMain.handle('metadata:status', () => toResult(() => metadata.status()));
+  ipcMain.handle('metadata:get', () => toResult(() => metadata.payload()));
+  ipcMain.handle('metadata:refresh', () => toResult(() => metadata.refresh()));
   ipcMain.handle('salesforce:describe-object', (_event, objectApiName: string) =>
     toResult(() => salesforce.describeObject(objectApiName)),
   );
@@ -124,4 +179,5 @@ export function registerServiceIpc(): void {
   ipcMain.handle('project:save', (_event, testCase: TestCase, path?: string) =>
     toResult(() => project.save(testCase, path)),
   );
+  registerTestManagementIpc();
 }

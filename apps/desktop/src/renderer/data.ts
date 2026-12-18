@@ -231,3 +231,46 @@ export function draftToUiStep(draft: DraftResult, value: string, passed: boolean
   }
   return { id, core: core as unknown as CoreStep, status: passed ? 'passed' : 'pending' };
 }
+
+/** Convert fetched org metadata (main-process payload) to capture metadata. */
+export function toOrgMetadata(objects: MetadataObjectPayload[]): OrgMetadata {
+  return {
+    objects: objects.map((object) => ({
+      apiName: object.apiName,
+      label: object.label,
+      fields: object.fields.map((field) => ({
+        apiName: field.apiName,
+        label: field.label,
+        type: field.type,
+        picklistValues: field.picklistValues,
+        required: field.required,
+        updateable: field.updateable,
+      })),
+    })),
+  };
+}
+
+/** Draft api.create step for an Org Explorer object, seeded from required fields. */
+export function apiCreateStepFromObject(object: MetadataObjectPayload): UiStep {
+  draftCounter += 1;
+  const id = `explorer-${draftCounter}`;
+  const fields: Record<string, string> = {};
+  for (const field of object.fields) {
+    if (!field.required || !field.createable) continue;
+    fields[field.apiName] =
+      field.picklistValues[0] ??
+      (field.type === 'date' ? '2027-01-15' : field.type === 'email' ? 'lead@acme.example' : 'Acme');
+  }
+  if (Object.keys(fields).length === 0) {
+    const nameField = object.fields.find((f) => f.apiName === 'Name' && f.createable);
+    if (nameField) fields.Name = 'Acme';
+  }
+  const core = {
+    id,
+    type: 'api.create',
+    object: object.apiName,
+    fields,
+    output: { id: `${object.apiName.replace(/__c$/, '')}Id` },
+  };
+  return { id, core: core as unknown as CoreStep, status: 'pending' };
+}

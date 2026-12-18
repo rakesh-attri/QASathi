@@ -8,6 +8,7 @@ import {
   refreshAccessToken,
   startLoopbackCallbackServer,
   type FetchLike,
+  type GlobalDescribe,
   type LoopbackCallbackServer,
   type ObjectDescribe,
   type SalesforceEnvironment,
@@ -170,16 +171,28 @@ export class SalesforceService {
     return this.status();
   }
 
+  /** Connected org base URL, or undefined when signed out. */
+  instanceUrl(): string | undefined {
+    return this.#connection?.instanceUrl;
+  }
+
   async describeObject(objectApiName: string): Promise<ObjectDescribe> {
+    return this.#withRefreshRetry((client) => client.describeObject(objectApiName));
+  }
+
+  async describeGlobal(): Promise<GlobalDescribe> {
+    return this.#withRefreshRetry((client) => client.describeGlobal());
+  }
+
+  async #withRefreshRetry<T>(run: (client: SalesforceRestClient) => Promise<T>): Promise<T> {
     const client = await this.#restClient();
     try {
-      return await client.describeObject(objectApiName);
+      return await run(client);
     } catch (error) {
       // Access tokens expire; refresh once and retry before giving up.
       if (!isUnauthorized(error) || !this.#connection) throw error;
       this.#accessToken = null;
-      const retryClient = await this.#restClient();
-      return retryClient.describeObject(objectApiName);
+      return run(await this.#restClient());
     }
   }
 
