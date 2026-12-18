@@ -89,8 +89,44 @@ where possible so the CLI and desktop app share the same engine.
 
 ### Authentication
 
-- OAuth 2.0 authorization-code flow with PKCE for interactive sign-in,
-  opened in the system browser, returning via a local loopback redirect.
+OrgSaathi deliberately does **not** ask for a Salesforce username,
+password, and security token. That is the legacy SOAP login pattern:
+the tool stores the user's actual password, MFA and SSO break it,
+security-token resets silently break every connection, and Salesforce
+is progressively restricting password-based API login. For an
+open-source desktop app it is also the wrong trust model — users
+should never type their org password into a third-party window.
+
+Instead, interactive sign-in uses **OAuth 2.0 authorization-code flow
+with PKCE** (Proof Key for Code Exchange):
+
+1. The user clicks "Connect org" and picks Production or Sandbox.
+2. OrgSaathi generates a one-time secret (`code_verifier`) and sends
+   only its SHA-256 hash (`code_challenge`) with the authorization
+   request, opened in the user's system browser at Salesforce's own
+   login page (`login.salesforce.com` or `test.salesforce.com`).
+3. The user signs in directly with Salesforce — password, MFA, and SSO
+   are handled by Salesforce and never touch OrgSaathi.
+4. Salesforce redirects back to a local loopback address
+   (`http://127.0.0.1:<port>/callback`) with a short-lived code.
+5. OrgSaathi exchanges the code **plus the original `code_verifier`**
+   for an access token and refresh token. Because only the hash was
+   sent earlier, an intercepted code is useless without the verifier.
+   This is what makes PKCE safe for a public desktop client that
+   cannot hide a client secret.
+6. The refresh token is stored OS-encrypted; access tokens live in
+   memory and are refreshed silently. Revoking access is one click in
+   Salesforce Setup, and no password change is ever needed.
+
+Requirements and limits, stated plainly:
+
+- A Connected App / External Client App registration provides the
+  client ID and callback configuration. For the open-source build the
+  client ID is public by design; PKCE is what protects the flow.
+- Org admins can approve, restrict, or revoke the app centrally, and
+  refresh-token policies (expiry, IP ranges) still apply.
+- Device flow is the fallback for restricted environments; JWT bearer
+  flow is planned later for headless CI service users.
 - Device flow as a fallback for restricted environments.
 - Refresh tokens stored with Electron `safeStorage` (OS-encrypted).
   Access tokens live in memory only.
