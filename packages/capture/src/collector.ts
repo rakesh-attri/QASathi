@@ -25,6 +25,22 @@ export const COLLECTOR_SCRIPT = `(() => {
       var lab = root.querySelector && root.querySelector('label[for="' + el.id + '"]');
       if (lab) return textOf(lab);
     }
+    // Visualforce: <td class="labelCol"><label>Name</label></td>
+    //              <td class="dataCol"><input></td>
+    var cell = el;
+    for (var c = 0; c < 5 && cell; c++) {
+      if (cell.tagName && String(cell.tagName).toLowerCase() === "td") {
+        var prev = cell.previousElementSibling;
+        if (prev && textOf(prev)) return textOf(prev);
+      }
+      cell = cell.parentElement;
+    }
+    var wrap = el.closest ? el.closest("label") : null;
+    if (wrap && textOf(wrap)) return textOf(wrap);
+    var sibling = el.previousElementSibling;
+    if (sibling && /^(label|span|div)$/i.test(sibling.tagName || "") && textOf(sibling)) {
+      return textOf(sibling);
+    }
     var node = el;
     for (var i = 0; i < 6 && node; i++) {
       var host = node.host || node;
@@ -56,6 +72,14 @@ export const COLLECTOR_SCRIPT = `(() => {
     }
     var modal = document.querySelector(".slds-modal__header h1, .slds-modal__header h2, [role='dialog'] h1, [role='dialog'] h2");
     if (modal) ctx.modalTitle = textOf(modal);
+    // Visualforce pages live under /apex/<page>, usually in an iframe
+    // inside Lightning. Aura pages expose the $A runtime.
+    var vf = location.pathname.match(/\\/apex\\/([A-Za-z0-9_]+)/);
+    if (vf) { ctx.visualforcePage = vf[1]; ctx.screen = ctx.screen || "Visualforce"; }
+    if (window.$A) ctx.aura = true;
+    try {
+      if (window.top !== window.self) ctx.frameUrl = location.href;
+    } catch (e) { ctx.frameUrl = location.href; }
     return ctx;
   }
 
@@ -64,7 +88,7 @@ export const COLLECTOR_SCRIPT = `(() => {
     var tag = String(el.tagName).toLowerCase();
     var role = el.getAttribute && el.getAttribute("role");
     return ["input", "select", "textarea", "button", "a"].indexOf(tag) >= 0 ||
-      ["button", "link", "combobox", "checkbox", "textbox", "radio", "switch"].indexOf(role) >= 0 ||
+      ["button", "link", "combobox", "checkbox", "textbox", "radio", "switch", "option", "tab", "menuitem"].indexOf(role) >= 0 ||
       tag.indexOf("lightning-") === 0;
   }
 
@@ -94,6 +118,10 @@ export const COLLECTOR_SCRIPT = `(() => {
       placeholder: target.getAttribute ? target.getAttribute("placeholder") || undefined : undefined,
       componentAncestry: ancestryOf(path),
       pageContext: pageContext(),
+      isVisualforce: /\\/apex\\//.test(location.pathname) || undefined,
+      auraComponent: ancestryOf(path).filter(function (t) {
+        return t.indexOf("lightning-") === 0 || t.indexOf("aura") >= 0 || t.indexOf("-") > 0;
+      })[0],
       disabled: !!target.disabled,
       readOnly: !!target.readOnly,
       options: options.length ? options : undefined

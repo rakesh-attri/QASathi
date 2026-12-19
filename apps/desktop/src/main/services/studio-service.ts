@@ -24,6 +24,12 @@ export interface AppSettings {
     pauseOnError: boolean;
     screenshotOnFailure: boolean;
     recordVideo: boolean;
+    /** Screenshot after every UI step, not only on failure. */
+    screenshotEveryStep: boolean;
+    /** Tests run at once in Run all / Run selected (1-8). */
+    concurrency: number;
+    /** Extra attempts for a failed test (0-5); a later pass is flaky. */
+    retryCount: number;
   };
 }
 
@@ -31,7 +37,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   density: 'comfortable',
   defaultEnvironment: 'sandbox',
   defaultConnectionName: '',
-  runner: { pauseOnError: true, screenshotOnFailure: true, recordVideo: true },
+  runner: {
+    pauseOnError: true,
+    screenshotOnFailure: true,
+    recordVideo: true,
+    screenshotEveryStep: false,
+    concurrency: 2,
+    retryCount: 0,
+  },
 };
 
 export interface EnvironmentProfile {
@@ -142,9 +155,34 @@ export class SettingsService {
   }
 
   update(patch: Partial<AppSettings>): AppSettings {
+    validateRunnerSettings(patch.runner);
     this.#settings = mergeSettings({ ...this.#settings, ...patch, runner: { ...this.#settings.runner, ...(patch.runner ?? {}) } });
     this.#store.write(this.#settings);
     return this.get();
+  }
+}
+
+function validConcurrency(value: unknown): boolean {
+  return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 8;
+}
+
+function validRetryCount(value: unknown): boolean {
+  return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 5;
+}
+
+/** Reject out-of-range runner settings with a plain-language error. */
+function validateRunnerSettings(runner: Partial<AppSettings['runner']> | undefined): void {
+  if (!runner) return;
+  if (runner.concurrency !== undefined && !validConcurrency(runner.concurrency)) {
+    throw new Error(
+      `Concurrency must be a whole number between 1 and 8 (got ${runner.concurrency}). ` +
+        'Higher values open many browser windows against the same org.',
+    );
+  }
+  if (runner.retryCount !== undefined && !validRetryCount(runner.retryCount)) {
+    throw new Error(
+      `Retry count must be a whole number between 0 and 5 (got ${runner.retryCount}).`,
+    );
   }
 }
 
@@ -160,6 +198,15 @@ function mergeSettings(raw: Partial<AppSettings>): AppSettings {
       pauseOnError: raw.runner?.pauseOnError !== false,
       screenshotOnFailure: raw.runner?.screenshotOnFailure !== false,
       recordVideo: raw.runner?.recordVideo !== false,
+      screenshotEveryStep: raw.runner?.screenshotEveryStep === true,
+      // A hand-edited project file with an out-of-range value falls
+      // back to the default instead of breaking every run.
+      concurrency: validConcurrency(raw.runner?.concurrency)
+        ? (raw.runner!.concurrency as number)
+        : DEFAULT_SETTINGS.runner.concurrency,
+      retryCount: validRetryCount(raw.runner?.retryCount)
+        ? (raw.runner!.retryCount as number)
+        : DEFAULT_SETTINGS.runner.retryCount,
     },
   };
 }

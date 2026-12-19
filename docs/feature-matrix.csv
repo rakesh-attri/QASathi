@@ -42,7 +42,7 @@ Cross-browser Chrome Firefox Edge,execution,should,yes,no,Chromium first
 Report export and run history,reporting,must,yes,no,
 CLI runner for CI,integrations,should,yes,no,
 Jenkins GitLab GitHub Azure DevOps,integrations,could,yes,no,
-Copado Gearset Flosum DevOps Center,integrations,could,yes,no,
+Salesforce DevOps pipeline integrations,integrations,could,yes,no,
 Jira and TestRail integration,integrations,could,yes,no,
 Git version control for tests,integrations,should,yes,no,JSON test format
 Test plans suites cycles,management,should,yes,no,Manager equivalent inside app

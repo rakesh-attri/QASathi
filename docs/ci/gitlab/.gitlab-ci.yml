@@ -1,0 +1,56 @@
+# OrgSaathi Salesforce tests on GitLab CI.
+# Copy to .gitlab-ci.yml in the repo that holds your test cases
+# (tests/*.testcase.json). Define these CI/CD variables (masked, and
+# the private key as a file-type variable if your plan supports it):
+#   ORGSAATHI_JWT_CLIENT_ID, ORGSAATHI_JWT_USERNAME,
+#   ORGSAATHI_JWT_PRIVATE_KEY (PEM contents), ORGSAATHI_LOGIN_URL (optional)
+# See docs/ci/README.md in the OrgSaathi repo for Salesforce setup.
+
+image: node:22-bookworm
+
+variables:
+  ORGSAATHI_CLI: "node orgsaathi/apps/cli/dist/src/cli.js"
+  TEST_GLOB: "tests/*.testcase.json"
+  DATA_TAG: "ci-$CI_PIPELINE_ID"
+
+stages:
+  - test
+
+orgsaathi:
+  stage: test
+  before_script:
+    - git clone --depth 1 https://github.com/rakesh-attri/QASathi.git orgsaathi
+    - cd orgsaathi && npm ci && npm run build --workspace=@orgsaathi/cli
+    - npx playwright install --with-deps chromium
+    - cd ..
+    - umask 077
+    - printf '%s' "$ORGSAATHI_JWT_PRIVATE_KEY" > "$CI_PROJECT_DIR/orgsaathi-ci.key"
+    - export ORGSAATHI_JWT_PRIVATE_KEY_PATH="$CI_PROJECT_DIR/orgsaathi-ci.key"
+  script:
+    - $ORGSAATHI_CLI data generate --object Lead --count 25 --tag "$DATA_TAG" --seed 42 --auth jwt
+    - |
+      mkdir -p reports screenshots videos
+      status=0
+      for test_file in $TEST_GLOB; do
+        name="$(basename "$test_file" .testcase.json)"
+        echo "=== $test_file ==="
+        $ORGSAATHI_CLI run "$test_file" --auth jwt \
+          --junit "reports/$name.xml" \
+          --report "reports/$name.html" \
+          --screenshots "screenshots/$name" \
+          --video "videos/$name" || status=1
+      done
+      exit $status
+  after_script:
+    - export ORGSAATHI_JWT_PRIVATE_KEY_PATH="$CI_PROJECT_DIR/orgsaathi-ci.key"
+    - $ORGSAATHI_CLI data cleanup --tag "$DATA_TAG" --auth jwt || true
+    - rm -f "$CI_PROJECT_DIR/orgsaathi-ci.key"
+  artifacts:
+    when: always
+    paths:
+      - reports/
+      - screenshots/
+      - videos/
+    reports:
+      # JUnit results in the pipeline test view.
+      junit: reports/*.xml

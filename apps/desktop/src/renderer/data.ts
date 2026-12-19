@@ -20,7 +20,7 @@ export interface Connection {
   instanceUrl?: string;
 }
 
-function toUiStep(step: CoreStep, fallbackId: string): UiStep {
+export function toUiStep(step: CoreStep, fallbackId: string): UiStep {
   const children =
     'children' in step && Array.isArray(step.children)
       ? step.children.map((child, i) => toUiStep(child, `${fallbackId}-${i + 1}`))
@@ -37,6 +37,8 @@ function toUiStep(step: CoreStep, fallbackId: string): UiStep {
 export function toUiSteps(loaded: TestCase): UiStep[] {
   return loaded.steps.map((step, i) => toUiStep(step, `step-${i + 1}`));
 }
+
+export { toUiStep as uiStepFromCore };
 
 export function countSteps(steps: UiStep[]): number {
   return steps.reduce((n, s) => n + 1 + (s.children ? countSteps(s.children) : 0), 0);
@@ -72,9 +74,15 @@ const PARAM_DEFAULTS: Record<string, unknown> = {
   method: 'seed',
   url: '/lightning/o/Lead/list',
   text: 'Comment',
+  searchText: 'Acm',
+  test: '',
+  inputs: {},
+  sheet: '',
   message: 'Log message',
   code: '// Custom JavaScript step\nreturn true;',
   timeoutMs: 10000,
+  checked: false,
+  requests: [{ method: 'GET', url: '/services/data/v62.0/limits' }],
   maxIterations: 10,
   children: [],
   cases: [{ value: 'New', children: [] }],
@@ -94,6 +102,42 @@ export function draftStepFromPalette(definition: StepTypeDefinition): UiStep {
   }
   if (definition.hasChildren && !('children' in core)) core.children = [];
   if (definition.id === 'assert.count') core.equals = 1;
+  if (definition.id === 'ui.lookup') {
+    // A lookup searches first, then selects the matching record.
+    core.object = 'Opportunity';
+    core.field = 'AccountId';
+    core.fieldLabel = 'Account Name';
+    core.searchText = 'Acm';
+    core.value = 'Acme';
+  }
+  if (definition.id === 'test.call') {
+    core.test = '';
+    core.inputs = {};
+    core.output = {};
+  }
+  if (definition.id === 'ui.setChecked' || definition.id === 'ui.assertChecked') {
+    // A checkbox step needs a target plus an explicit checked value,
+    // so a freshly added step already passes validation untouched.
+    core.object = 'Lead';
+    core.field = 'HasOptedOutOfEmail';
+    core.checked = false;
+  }
+  if (definition.id === 'data.readSqlite') {
+    core.path = 'data/data.db';
+    core.table = 'leads';
+  }
+  if (definition.id === 'api.search') {
+    // SOSL braces are doubled so they are not read as {Variable} refs.
+    core.query = 'FIND {{Acme}} IN ALL FIELDS RETURNING Account(Id, Name)';
+  }
+  if (definition.id === 'api.toolingQuery') {
+    core.query = 'SELECT Id, Name FROM ApexClass';
+  }
+  if (definition.id === 'data.databaseQuery') {
+    // The connection is a local SQLite file path, not a named connection.
+    core.connection = 'data/data.db';
+    core.query = 'SELECT * FROM leads';
+  }
   const children = Array.isArray(core.children) ? [] : undefined;
   return {
     id,
@@ -104,7 +148,7 @@ export function draftStepFromPalette(definition: StepTypeDefinition): UiStep {
 }
 
 /** Convert a captured draft step into a checklist step. */
-export type CaptureInteraction = 'set' | 'clear' | 'click' | 'assert';
+export type CaptureInteraction = 'set' | 'clear' | 'click' | 'assert' | 'lookup';
 
 /** Convert a captured draft step into a checklist step. The interaction
  * the user picked in the Step Builder wins over the captured default,
@@ -118,9 +162,16 @@ export function draftToUiStep(
   draftCounter += 1;
   const id = `capture-${draftCounter}`;
   const step = draft.step;
+  const isReference = draft.form.fieldDetails.valueType === 'reference';
   const chosen: CaptureInteraction =
     interaction ??
-    (step.type === 'ui.click' ? 'click' : step.type === 'ui.assert' ? 'assert' : 'set');
+    (step.type === 'ui.click'
+      ? 'click'
+      : step.type === 'ui.assert'
+        ? 'assert'
+        : isReference
+          ? 'lookup'
+          : 'set');
   let core: Record<string, unknown>;
   if (chosen === 'click') {
     core = { id, type: 'ui.click', label: step.label ?? '' };
@@ -132,6 +183,18 @@ export function draftToUiStep(
       field: step.field ?? '',
       fieldLabel: step.label,
       expected: value,
+    };
+  } else if (chosen === 'lookup' || (chosen === 'set' && isReference)) {
+    // Reference fields are lookups: search text first, then select the
+    // matching record by name.
+    core = {
+      id,
+      type: 'ui.lookup',
+      object: step.object ?? '',
+      field: step.field ?? '',
+      fieldLabel: step.label,
+      searchText: value,
+      value,
     };
   } else {
     core = {

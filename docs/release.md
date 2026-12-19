@@ -124,3 +124,29 @@ granted:
    releases as prereleases so only the beta channel receives them.
 8. Verify auto-update from the previous version on a test machine.
 9. Update release notes: features, fixes, known issues, upgrade notes.
+
+## CI execution depth (Wave C)
+
+- **JWT bearer auth** for headless CI: `orgsaathi run --auth jwt` with
+  `ORGSAATHI_JWT_CLIENT_ID`, `ORGSAATHI_JWT_USERNAME`,
+  `ORGSAATHI_JWT_PRIVATE_KEY_PATH` (optional `ORGSAATHI_LOGIN_URL`).
+  RS256 assertion signing lives in `@orgsaathi/salesforce`; secrets are
+  never printed, and missing variables are reported by name only.
+- **JUnit XML reports**: `--report junit[=<file>]` or `--junit <file>`;
+  combined with `--report <file>.html` both formats come from one run.
+  Exit codes: 0 pass, 1 test/validation/file failure, 2 usage/config
+  (including auth setup).
+- **Copy-ready CI examples** in `docs/ci/` (GitHub Actions, Jenkins,
+  GitLab CI, Azure DevOps) with secrets, JWT setup, JUnit publishing,
+  and HTML/screenshot/video artifacts.
+- **Test data factory**: `orgsaathi data generate/cleanup` with seeded
+  deterministic records (Lead/Account/Contact/Case), bulk composite
+  batches, tag-based cleanup, and `--dry-run`. SQLite row source for
+  data-driven runs via `--data rows.db --data-table/--data-query`
+  (node:sqlite; clear error where unavailable).
+- **Desktop runner options** exposed for the settings UI: parallel
+  `startMany` with concurrency, retry with flaky marking,
+  screenshot-on-every-step, and embedded-runner video from captured
+  frames assembled with ffmpeg (frames kept + warning when ffmpeg is
+  missing; video is never faked). For packaged builds, bundle ffmpeg
+  or accept the frames-only fallback.

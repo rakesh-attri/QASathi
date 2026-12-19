@@ -84,6 +84,11 @@ export interface RunRecord {
   instanceUrl?: string;
   videoPath?: string;
   videoWarning?: string;
+  framesPath?: string;
+  attempts?: number;
+  flaky?: boolean;
+  attemptStatuses?: Array<'passed' | 'failed' | 'aborted'>;
+  screenshotWarning?: string;
   /** file:// URL for the run video, added by main for the player. */
   videoFileUrl?: string;
 }
@@ -92,6 +97,7 @@ export type RunEvent =
   | { type: 'started'; runId: string; testName: string; totalSteps: number }
   | { type: 'step'; runId: string; result: RunStepResult }
   | { type: 'paused'; runId: string; reason: 'error' | 'breakpoint'; result: RunStepResult }
+  | { type: 'retry'; runId: string; testName: string; attempt: number; maxAttempts: number }
   | { type: 'finished'; runId: string; record: RunRecord }
   | { type: 'failed'; runId: string; error: string };
 
@@ -112,7 +118,14 @@ export interface AppSettings {
   density: 'comfortable' | 'compact';
   defaultEnvironment: 'production' | 'sandbox';
   defaultConnectionName: string;
-  runner: { pauseOnError: boolean; screenshotOnFailure: boolean; recordVideo: boolean };
+  runner: {
+    pauseOnError: boolean;
+    screenshotOnFailure: boolean;
+    recordVideo: boolean;
+    screenshotEveryStep: boolean;
+    concurrency: number;
+    retryCount: number;
+  };
 }
 
 export interface EnvironmentProfile {
@@ -183,9 +196,34 @@ export interface OrgSaathiBridge {
     variables?: Record<string, string>;
     recordVideo?: boolean;
     screenshotOnFailure?: boolean;
+    screenshotEveryStep?: boolean;
+    retryCount?: number;
   }): Promise<IpcResult<RunRecord>>;
-  runnerAbort(): Promise<IpcResult<{ aborted: boolean }>>;
-  runnerDecide(decision: 'continue' | 'abort'): Promise<IpcResult<{ decided: boolean }>>;
+  runnerStartMany(
+    requests: Array<{
+      testCase: unknown;
+      pauseOnError?: boolean;
+      breakpointStepIds?: string[];
+      variables?: Record<string, string>;
+      recordVideo?: boolean;
+      screenshotOnFailure?: boolean;
+      screenshotEveryStep?: boolean;
+      retryCount?: number;
+    }>,
+    options?: { concurrency?: number },
+  ): Promise<IpcResult<RunRecord[]>>;
+  runnerAbort(runId?: string): Promise<IpcResult<{ aborted: boolean }>>;
+  runnerDecide(
+    decision: 'continue' | 'abort',
+    runId?: string,
+  ): Promise<IpcResult<{ decided: boolean }>>;
+  /** Save a captured field to page-objects.json in the project root. */
+  pageObjectSaveField(
+    snapshot: unknown,
+    resolution: unknown,
+  ): Promise<
+    IpcResult<{ path: string; screenName: string; fieldName: string; label: string }>
+  >;
   runnerHistory(): Promise<IpcResult<RunRecord[]>>;
   runnerExportReport(runId: string): Promise<IpcResult<{ path: string } | null>>;
   onRunEvent(callback: (event: RunEvent) => void): () => void;
@@ -262,10 +300,20 @@ const bridge: OrgSaathiBridge = {
     >,
   runnerStart: (request) =>
     ipcRenderer.invoke('runner:start', request) as Promise<IpcResult<RunRecord>>,
-  runnerAbort: () =>
-    ipcRenderer.invoke('runner:abort') as Promise<IpcResult<{ aborted: boolean }>>,
-  runnerDecide: (decision) =>
-    ipcRenderer.invoke('runner:decide', decision) as Promise<IpcResult<{ decided: boolean }>>,
+  runnerStartMany: (requests, options) =>
+    ipcRenderer.invoke('runner:start-many', requests, options) as Promise<
+      IpcResult<RunRecord[]>
+    >,
+  runnerAbort: (runId) =>
+    ipcRenderer.invoke('runner:abort', runId) as Promise<IpcResult<{ aborted: boolean }>>,
+  runnerDecide: (decision, runId) =>
+    ipcRenderer.invoke('runner:decide', decision, runId) as Promise<
+      IpcResult<{ decided: boolean }>
+    >,
+  pageObjectSaveField: (snapshot, resolution) =>
+    ipcRenderer.invoke('page-objects:save-field', snapshot, resolution) as Promise<
+      IpcResult<{ path: string; screenName: string; fieldName: string; label: string }>
+    >,
   runnerHistory: () =>
     ipcRenderer.invoke('runner:history') as Promise<IpcResult<RunRecord[]>>,
   runnerExportReport: (runId) =>

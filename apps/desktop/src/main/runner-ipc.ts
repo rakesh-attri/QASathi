@@ -2,7 +2,14 @@ import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { RunnerService, type RunRecord, type RunRequest } from './services/runner-service';
+import {
+  RunnerService,
+  resolveFfmpegPath,
+  type ParallelRunOptions,
+  type RunRecord,
+  type RunRequest,
+} from './services/runner-service';
+import { saveFieldToPageObjectFile } from './services/page-object-service';
 import type { SalesforceService } from './services/salesforce-service';
 
 export type IpcResult<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -18,7 +25,8 @@ function toResult<T>(run: () => Promise<T> | T): Promise<IpcResult<T>> {
 }
 
 /**
- * Runner IPC: start/abort/decide, history, HTML report export.
+ * Runner IPC: start/start-many/abort/decide, history, HTML report
+ * export, and saving a captured field to the project's page object.
  * Progress events stream to the renderer on 'runner:event'.
  * Screenshot paths in results are converted to data URLs for thumbnails
  * so the renderer never needs filesystem access.
@@ -36,6 +44,10 @@ export function registerRunnerIpc(
   const runner = new RunnerService({
     session: () => salesforce.runnerSession(),
     runsDir,
+    projectRoot: () => project.projectRoot(),
+    // Bundled ffmpeg (extraResources) when packaged with one,
+    // ORGSAATHI_FFMPEG_PATH override, else ffmpeg on PATH.
+    ffmpegPath: resolveFfmpegPath(),
     onEvent: (event) => {
       for (const win of BrowserWindow.getAllWindows()) {
         win.webContents.send('runner:event', withScreenshotData(event));
@@ -54,9 +66,49 @@ export function registerRunnerIpc(
       return withScreenshotData(await runner.start(request));
     }),
   );
-  ipcMain.handle('runner:abort', () => toResult(() => ({ aborted: runner.abort() })));
-  ipcMain.handle('runner:decide', (_event, decision: 'continue' | 'abort') =>
-    toResult(() => ({ decided: runner.decide(decision) })),
+  ipcMain.handle(
+    'runner:start-many',
+    (_event, requests: RunRequest[], options?: ParallelRunOptions) =>
+      toResult(async () => {
+        if (!project.isProjectOpen()) {
+          throw new Error('Open or create a project first. Tests run inside a project.');
+        }
+        if (!Array.isArray(requests)) {
+          throw new Error('No tests were selected to run. Choose at least one test, then run again.');
+        }
+        const records = await runner.startMany(requests, options ?? {});
+        return records.map((record) => withScreenshotData(record));
+      }),
+  );
+  ipcMain.handle('runner:abort', (_event, runId?: string) =>
+    toResult(() => ({ aborted: runner.abort(runId) })),
+  );
+  ipcMain.handle(
+    'runner:decide',
+    (_event, decision: 'continue' | 'abort', runId?: string) =>
+      toResult(() => ({ decided: runner.decide(decision, runId) })),
+  );
+  ipcMain.handle(
+    'page-objects:save-field',
+    (_event, snapshot: unknown, resolution: unknown) =>
+      toResult(async () => {
+        if (!project.isProjectOpen()) {
+          throw new Error(
+            'Open or create a project first. Page objects are saved in the project folder.',
+          );
+        }
+        const saved = await saveFieldToPageObjectFile(
+          project.projectRoot(),
+          snapshot,
+          resolution,
+        );
+        return {
+          path: saved.path,
+          screenName: saved.screenName,
+          fieldName: saved.field.name,
+          label: saved.field.label,
+        };
+      }),
   );
   ipcMain.handle('runner:history', () =>
     toResult(() => runner.history().map((record) => withScreenshotData(record))),

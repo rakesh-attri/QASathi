@@ -73,3 +73,25 @@ Step Builder capture resolves against the fetched metadata, falling
 back to bundled demo metadata (with a visible note) before the first
 fetch. For screenshots without an org, run with
 `ORGSAATHI_DEMO_METADATA=1 ORGSAATHI_OPEN_EXPLORER=1`.
+
+## Packaging readiness
+
+- `win.signtoolOptions.publisherName` is the placeholder
+  `OrgSaathi contributors`, matching the `author` field.
+  (electron-builder 26 moved this under `signtoolOptions`; a plain
+  `win.publisherName` fails config validation.) Before the first
+  signed release it
+  must be replaced with the exact code-signing certificate subject,
+  or electron-updater will reject downloaded updates as coming from
+  a different publisher.
+- No Playwright Chromium `extraResources` bundle: desktop runs drive
+  Electron's embedded browser (same engine as Step Builder capture),
+  so there is no separate Chromium to ship. The playwright-driver
+  `executablePath` / `ORGSAATHI_CHROMIUM_PATH` configuration serves
+  the CLI only.
+- ffmpeg is optional: drop a build into `vendor/ffmpeg/` before
+  packaging and it ships via `extraResources` to
+  `resources/ffmpeg/`; the Runner resolves it (or
+  `ORGSAATHI_FFMPEG_PATH`, or ffmpeg on PATH) to assemble run-video
+  frames. Without ffmpeg the frames are kept and the run record
+  carries a warning — a video is never faked. See `vendor/README.md`.

@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { parseRunFlags, runCli, runCliAsync } from '../src/cli.js';
+import { parseRunFlags, resolveReportTarget, resolveReportTargets, runCli, runCliAsync } from '../src/cli.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -143,7 +143,11 @@ test('CLI run executes against a local fixture, data-driven, with HTML report', 
 test('parseRunFlags reads --video and the other run flags', () => {
   assert.deepEqual(
     parseRunFlags(['--data', 'rows.csv', '--report', 'r.html', '--url', 'https://x', '--screenshots', 'shots', '--video', 'videos']),
-    { data: 'rows.csv', report: 'r.html', url: 'https://x', screenshots: 'shots', videoDir: 'videos' },
+    {
+      data: 'rows.csv', report: 'r.html', url: 'https://x', screenshots: 'shots',
+      videoDir: 'videos', auth: undefined, junit: undefined, reportFormat: undefined,
+      dataTable: undefined, dataQuery: undefined,
+    },
   );
   assert.equal(parseRunFlags([]).videoDir, undefined);
   assert.equal(parseRunFlags(['--video']).videoDir, undefined);
@@ -222,4 +226,232 @@ test('CLI --data accepts .xlsx rows', async (t) => {
   );
   assert.equal(result.exitCode, 0, result.stdout.join('\n') + result.stderr.join('\n'));
   assert.match(result.stdout.join('\n'), /Iteration 2\/2: UI Lead Excel: passed/);
+});
+
+test('resolveReportTarget covers html, junit spellings, and bad formats', () => {
+  assert.deepEqual(resolveReportTarget(parseRunFlags(['--report', 'r.html'])), { format: 'html', path: 'r.html' });
+  assert.deepEqual(resolveReportTarget(parseRunFlags(['--report', 'junit'])), { format: 'junit', path: 'orgsaathi-results.xml' });
+  assert.deepEqual(resolveReportTarget(parseRunFlags(['--report', 'junit=out/results.xml'])), { format: 'junit', path: 'out/results.xml' });
+  assert.deepEqual(resolveReportTarget(parseRunFlags(['--junit', 'x.xml'])), { format: 'junit', path: 'x.xml' });
+  assert.deepEqual(
+    resolveReportTarget(parseRunFlags(['--report', 'x.xml', '--report-format', 'junit'])),
+    { format: 'junit', path: 'x.xml' },
+  );
+  assert.equal(resolveReportTarget(parseRunFlags([])), undefined);
+  const bad = resolveReportTarget(parseRunFlags(['--report-format', 'tap']));
+  assert.ok(bad && 'error' in bad && /html or junit/.test(bad.error));
+});
+
+test('--junit plus --report writes both formats from one run', () => {
+  assert.deepEqual(
+    resolveReportTargets(parseRunFlags(['--junit', 'r.xml', '--report', 'r.html'])),
+    [{ format: 'junit', path: 'r.xml' }, { format: 'html', path: 'r.html' }],
+  );
+  assert.deepEqual(resolveReportTargets(parseRunFlags(['--report', 'junit'])), [
+    { format: 'junit', path: 'orgsaathi-results.xml' },
+  ]);
+});
+
+test('--report junit writes JUnit XML; failing test exits 1', async () => {
+  const file = writeTestFile('junit.testcase.json', {
+    formatVersion: 1, name: 'JUnit Smoke',
+    steps: [
+      { type: 'utility.log', message: 'hello' },
+      { type: 'assert.value', actual: 'a', equals: 'b' },
+    ],
+  });
+  const junitFile = join(dir, 'results.xml');
+  const result = await runCliAsync(['run', file, '--report', `junit=${junitFile}`], {});
+  assert.equal(result.exitCode, 1, result.stdout.join('\n'));
+  const xml = readFileSync(junitFile, 'utf8');
+  assert.match(xml, /<testsuites name="OrgSaathi" tests="2" failures="1"/);
+  assert.match(xml, /<testsuite name="JUnit Smoke"/);
+  assert.match(xml, /<failure message=/);
+});
+
+test('--auth jwt with missing env exits 2 naming variables, never values', async () => {
+  const file = writeTestFile('jwt-missing.testcase.json', validTestCase);
+  const result = await runCliAsync(
+    ['run', file, '--auth', 'jwt'],
+    { ORGSAATHI_JWT_CLIENT_ID: 'do-not-print-this' },
+  );
+  assert.equal(result.exitCode, 2);
+  const stderr = result.stderr.join('\n');
+  assert.match(stderr, /ORGSAATHI_JWT_USERNAME/);
+  assert.match(stderr, /ORGSAATHI_JWT_PRIVATE_KEY_PATH/);
+  assert.ok(!stderr.includes('do-not-print-this'));
+
+  const badAuth = await runCliAsync(['run', file, '--auth', 'password'], {});
+  assert.equal(badAuth.exitCode, 2);
+  assert.match(badAuth.stderr.join('\n'), /Unknown --auth "password"/);
+});
+
+test('--auth jwt exchanges a signed assertion (mocked token endpoint)', async () => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+  let grantType = '';
+  const fetchMock = (async (_url: string, init: RequestInit) => {
+    grantType = new URLSearchParams(String(init.body)).get('grant_type') ?? '';
+    return new Response(
+      JSON.stringify({ access_token: 'jwt-access-token', instance_url: 'https://example.my.salesforce.com' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+  const file = writeTestFile('jwt-run.testcase.json', {
+    formatVersion: 1, name: 'JWT Smoke',
+    steps: [{ type: 'utility.log', message: 'authenticated' }],
+  });
+  const result = await runCliAsync(
+    ['run', file, '--auth', 'jwt'],
+    {
+      ORGSAATHI_JWT_CLIENT_ID: 'consumer-key',
+      ORGSAATHI_JWT_USERNAME: 'ci@example.com',
+      ORGSAATHI_JWT_PRIVATE_KEY_PATH: '/ci/key.pem',
+    },
+    { fetch: fetchMock, readKeyFile: () => pem },
+  );
+  assert.equal(result.exitCode, 0, result.stdout.join('\n') + result.stderr.join('\n'));
+  assert.equal(grantType, 'urn:ietf:params:oauth:grant-type:jwt-bearer');
+  assert.ok(!result.stdout.join('\n').includes('jwt-access-token'));
+});
+
+test('data generate --dry-run is deterministic and needs no org; cleanup dry-run shows queries', async () => {
+  const args = ['data', 'generate', '--object', 'Lead', '--count', '3', '--tag', 'ci-9', '--seed', '42', '--dry-run'];
+  const first = await runCliAsync(args, {});
+  const second = await runCliAsync(args, {});
+  assert.equal(first.exitCode, 0, first.stderr.join('\n'));
+  assert.match(first.stdout.join('\n'), /would create 3 Lead record\(s\) tagged "ci-9"/);
+  assert.equal(first.stdout.join('\n'), second.stdout.join('\n'));
+
+  const noTag = await runCliAsync(['data', 'generate', '--dry-run'], {});
+  assert.equal(noTag.exitCode, 2);
+  assert.match(noTag.stderr.join('\n'), /--tag/);
+
+  const cleanup = await runCliAsync(['data', 'cleanup', '--tag', 'ci-9', '--dry-run'], {});
+  assert.equal(cleanup.exitCode, 0);
+  assert.match(cleanup.stdout.join('\n'), /SELECT Id FROM Lead WHERE Description LIKE/);
+
+  const cleanupNoCreds = await runCliAsync(['data', 'cleanup', '--tag', 'ci-9'], {});
+  assert.equal(cleanupNoCreds.exitCode, 2);
+  assert.match(cleanupNoCreds.stderr.join('\n'), /ORGSAATHI_INSTANCE_URL/);
+});
+
+test('--data accepts a SQLite file with --data-table', async (t) => {
+  let DatabaseSync: typeof import('node:sqlite').DatabaseSync;
+  try {
+    ({ DatabaseSync } = await import('node:sqlite'));
+  } catch {
+    t.skip('node:sqlite unavailable in this runtime');
+    return;
+  }
+  const dbFile = join(dir, 'rows.db');
+  const db = new DatabaseSync(dbFile);
+  db.exec('CREATE TABLE rows (Name TEXT)');
+  db.prepare('INSERT INTO rows VALUES (?)').run('One');
+  db.prepare('INSERT INTO rows VALUES (?)').run('Two');
+  db.close();
+  const file = writeTestFile('sqlite-run.testcase.json', {
+    formatVersion: 1, name: 'SQLite Rows',
+    steps: [{ type: 'utility.log', message: 'row {Name}' }],
+  });
+  const result = await runCliAsync(['run', file, '--data', dbFile, '--data-table', 'rows'], {});
+  assert.equal(result.exitCode, 0, result.stdout.join('\n') + result.stderr.join('\n'));
+  assert.match(result.stdout.join('\n'), /Iteration 2\/2: SQLite Rows: passed/);
+
+  const noTable = await runCliAsync(['run', file, '--data', dbFile], {});
+  assert.equal(noTable.exitCode, 1);
+  assert.match(noTable.stderr.join('\n'), /--data-table/);
+});
+
+test('run executes setup and teardown test files around the main test', async () => {
+  writeTestFile('Seed.testcase.json', {
+    formatVersion: 1, name: 'Seed',
+    steps: [{ type: 'data.setVariable', variable: 'SeededId', value: '001AAA' }],
+  });
+  writeTestFile('Clean.testcase.json', {
+    formatVersion: 1, name: 'Clean',
+    steps: [{ type: 'assert.value', actual: '{SeededId}', equals: '001AAA' }],
+  });
+  const file = writeTestFile('with-setup.testcase.json', {
+    formatVersion: 1, name: 'With Setup',
+    setupTest: 'Seed', teardownTest: 'Clean',
+    callable: { inputs: [{ name: 'CompanyName', defaultValue: 'Acme' }], outputs: [] },
+    steps: [{ type: 'assert.value', actual: '{SeededId}', equals: '001AAA' }],
+  });
+
+  const dry = runCli(['run', file, '--dry-run']);
+  assert.equal(dry.exitCode, 0, dry.stderr.join('\n'));
+  assert.match(dry.stdout.join('\n'), /Setup test: Seed \(runs first\)/);
+  assert.match(dry.stdout.join('\n'), /Teardown test: Clean \(always runs last\)/);
+
+  const result = await runCliAsync(['run', file], {});
+  assert.equal(result.exitCode, 0, result.stdout.join('\n') + result.stderr.join('\n'));
+  assert.match(result.stdout.join('\n'), /With Setup: passed/);
+});
+
+test('setup failure skips main steps, teardown still runs, exit code 1', async () => {
+  writeTestFile('BadSeed.testcase.json', {
+    formatVersion: 1, name: 'BadSeed',
+    steps: [{ type: 'utility.fail', message: 'seed data missing' }],
+  });
+  writeTestFile('Clean2.testcase.json', {
+    formatVersion: 1, name: 'Clean2',
+    steps: [{ type: 'utility.log', message: 'cleaned up' }],
+  });
+  const file = writeTestFile('setup-fails.testcase.json', {
+    formatVersion: 1, name: 'Setup Fails',
+    setupTest: 'BadSeed', teardownTest: 'Clean2',
+    steps: [{ type: 'utility.log', message: 'main should not run' }],
+  });
+  const result = await runCliAsync(['run', file], {});
+  assert.equal(result.exitCode, 1, result.stdout.join('\n'));
+  const output = result.stdout.join('\n');
+  assert.match(output, /Setup Fails: failed/);
+  assert.match(output, /FAILED setup Setup test: BadSeed/);
+  assert.ok(!/FAILED teardown/.test(output), output);
+});
+
+test('API steps inside a setup test trigger the Salesforce auth requirement', async () => {
+  writeTestFile('ApiSeed.testcase.json', {
+    formatVersion: 1, name: 'ApiSeed',
+    steps: [{ type: 'api.limits', output: { DailyApiRequestsRemaining: 'Remaining' } }],
+  });
+  const file = writeTestFile('api-setup.testcase.json', {
+    formatVersion: 1, name: 'Api Setup',
+    setupTest: 'ApiSeed',
+    steps: [{ type: 'utility.log', message: 'main' }],
+  });
+  const result = await runCliAsync(['run', file], {});
+  assert.equal(result.exitCode, 2);
+  assert.match(result.stderr.join('\n'), /ORGSAATHI_INSTANCE_URL/);
+});
+
+test('data.readSqlite step resolves its path next to the test file', async (t) => {
+  let DatabaseSync: typeof import('node:sqlite').DatabaseSync;
+  try {
+    ({ DatabaseSync } = await import('node:sqlite'));
+  } catch {
+    t.skip('node:sqlite unavailable in this runtime');
+    return;
+  }
+  const db = new DatabaseSync(join(dir, 'step-data.db'));
+  db.exec('CREATE TABLE leads (LastName TEXT)');
+  db.prepare('INSERT INTO leads VALUES (?)').run('Sharma');
+  db.close();
+  const file = writeTestFile('sqlite-step.testcase.json', {
+    formatVersion: 1, name: 'SQLite Step',
+    steps: [
+      { type: 'data.readSqlite', path: 'step-data.db', table: 'leads', outputVariable: 'Leads' },
+      { type: 'assert.count', variable: 'Leads', equals: 1 },
+      {
+        type: 'data.databaseQuery', connection: 'step-data.db',
+        query: 'SELECT LastName FROM leads', outputVariable: 'Rows',
+      },
+      { type: 'assert.count', variable: 'Rows', equals: 1 },
+    ],
+  });
+  const result = await runCliAsync(['run', file], {});
+  assert.equal(result.exitCode, 0, result.stdout.join('\n') + result.stderr.join('\n'));
+  assert.match(result.stdout.join('\n'), /SQLite Step: passed/);
 });

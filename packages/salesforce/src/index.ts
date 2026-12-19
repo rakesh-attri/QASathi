@@ -32,12 +32,27 @@ export type {
 export { buildFrontDoorUrl } from "./frontdoor.js";
 
 export {
+  buildJwtAssertion,
+  exchangeJwtBearer,
+  jwtOptionsFromEnv,
+  JwtConfigError,
+  JWT_ENV_VARS,
+} from "./jwt.js";
+export type { JwtBearerOptions } from "./jwt.js";
+
+export {
   DEFAULT_SALESFORCE_API_VERSION,
   SalesforceRestClient,
   SalesforceRestError,
 } from "./rest.js";
 export type {
   AccessTokenProvider,
+  CompositeRequestInput,
+  CompositeResult,
+  CompositeSaveResult,
+  CompositeSubrequestResult,
+  ExecuteAnonymousResult,
+  MetadataDeployStatus,
   ConvertLeadOptions,
   ConvertLeadResult,
   CreateRecordResult,

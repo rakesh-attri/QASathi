@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { stepWording, type Step as CoreStep, type TestCase } from '@orgsaathi/core';
 import {
   STEP_CATEGORIES,
-  getStepType,
   stepTypesInCategory,
   type StepTypeDefinition,
 } from '@orgsaathi/palette';
@@ -11,6 +10,7 @@ import {
   resolveField,
   type DraftResult,
   type ElementSnapshot,
+  type FieldResolution,
 } from '@orgsaathi/capture';
 import {
   apiCreateStepFromObject,
@@ -18,11 +18,27 @@ import {
   draftToUiStep,
   toOrgMetadata,
   toUiSteps,
+  uiStepFromCore,
+  type CaptureInteraction,
   type Connection,
   type UiStep,
 } from './data';
+import {
+  CALL_TEST_DEFINITION,
+  applyStepOperation,
+  collectVariables,
+  definitionFor,
+  insertStepAfter,
+  patchStep,
+  referencedTests,
+  siblingInfo,
+  type StepOperation,
+} from './authoring';
+import StepEditor from './StepEditor';
+import { TestSettingsPanel, VariablesPanel, type TestExtras } from './AuthoringPanels';
+import './authoring.css';
 import TestManagementView from './TestManagementView';
-import ExecutionsView from './ExecutionsView';
+import ExecutionsView, { type LiveRun, type PausedRun } from './ExecutionsView';
 import AiAssistantPanel from './AiAssistantPanel';
 import SettingsView from './SettingsView';
 import './studio.css';
@@ -134,21 +150,47 @@ function TreeRows({ nodes, depth, selected, onSelect, onAction }: {
   );
 }
 
-function StepRows({ steps, depth, selectedId, onSelect }: {
-  steps: UiStep[]; depth: number; selectedId: string; onSelect: (s: UiStep) => void;
+export type StepAction = StepOperation | 'rename' | 'toggleDisabled';
+
+function StepRows({ steps, depth, selectedId, onSelect, onAction, onContextMenu }: {
+  steps: UiStep[]; depth: number; selectedId: string;
+  onSelect: (s: UiStep) => void;
+  onAction: (action: StepAction, step: UiStep) => void;
+  onContextMenu: (step: UiStep, x: number, y: number) => void;
 }) {
   return (
     <>
-      {steps.map((s) => (
+      {steps.map((s, index) => {
+        const disabled = (s.core as unknown as Record<string, unknown>).disabled === true;
+        const actionBtn = (
+          action: StepAction, label: string, icon: string,
+          opts: { disabled?: boolean; title?: string } = {},
+        ) => (
+          <button
+            className="step-action"
+            data-step-action={action}
+            aria-label={`${label} step`}
+            title={opts.title ?? `${label} step`}
+            disabled={opts.disabled}
+            onClick={(e) => { e.stopPropagation(); onSelect(s); onAction(action, s); }}
+          >
+            <Icon d={icon} size={13} />
+          </button>
+        );
+        return (
         <div key={s.id}>
           <div
-            className={`step-row ${kindOf(s) === 'screen' ? 'screen' : ''} ${selectedId === s.id ? 'selected' : ''}`}
+            className={`step-row ${kindOf(s) === 'screen' ? 'screen' : ''} ${selectedId === s.id ? 'selected' : ''} ${disabled ? 'disabled-step' : ''}`}
             style={{ paddingLeft: 12 + depth * 20 }}
             onClick={() => onSelect(s)}
+            onContextMenu={(e) => { e.preventDefault(); onSelect(s); onContextMenu(s, e.clientX, e.clientY); }}
             role="button"
             tabIndex={0}
+            data-step-id={s.id}
           >
-            {s.status === 'passed' ? (
+            {disabled ? (
+              <span className="status skipped" title="Disabled step">–</span>
+            ) : s.status === 'passed' ? (
               <span className="status passed"><Icon d={I.check} size={11} /></span>
             ) : s.status === 'failed' ? (
               <span className="status failed">✕</span>
@@ -159,15 +201,34 @@ function StepRows({ steps, depth, selectedId, onSelect }: {
             ) : (
               <span className="status pending" />
             )}
-            <span className="step-label">{stepWording(s.core)}</span>
+            <span className="step-label">
+              {stepWording(s.core)}
+              {disabled && <span className="step-disabled-badge">Disabled</span>}
+            </span>
             <span className="step-actions">
-              <Icon d={I.grip} size={14} /><Icon d={I.pencil} size={13} />
-              <Icon d={I.copy} size={13} /><Icon d={I.trash} size={13} />
+              {actionBtn('moveUp', 'Move up', I.prev, {
+                disabled: index === 0,
+                title: index === 0 ? 'Already the first step here' : 'Move step up',
+              })}
+              {actionBtn('moveDown', 'Move down', I.next, {
+                disabled: index === steps.length - 1,
+                title: index === steps.length - 1 ? 'Already the last step here' : 'Move step down',
+              })}
+              {actionBtn('rename', 'Rename', I.pencil)}
+              {actionBtn('clone', 'Clone', I.copy)}
+              {actionBtn('toggleDisabled', disabled ? 'Enable' : 'Disable', I.pause, {
+                title: disabled ? 'Enable step (Runner will run it)' : 'Disable step (Runner skips it)',
+              })}
+              {actionBtn('delete', 'Delete', I.trash)}
             </span>
           </div>
-          {s.children && <StepRows steps={s.children} depth={depth + 1} selectedId={selectedId} onSelect={onSelect} />}
+          {s.children && (
+            <StepRows steps={s.children} depth={depth + 1} selectedId={selectedId}
+              onSelect={onSelect} onAction={onAction} onContextMenu={onContextMenu} />
+          )}
         </div>
-      ))}
+        );
+      })}
     </>
   );
 }
@@ -181,24 +242,63 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function StepBuilderPanel({ draft, metadataNote, onClose, onAdd, onPrevStep, onNextStep, onRun, onStop }: {
+function StepBuilderPanel({ draft, metadataNote, onClose, onAdd, onPrevStep, onNextStep, onRun, onStop, onSavePageObject }: {
   draft?: DraftResult | undefined;
   metadataNote?: string;
   onClose: () => void;
-  onAdd: (value: string, passed: boolean, interaction: 'set' | 'clear' | 'click' | 'assert') => void;
+  onAdd: (value: string, passed: boolean, interaction: CaptureInteraction) => void;
   onPrevStep: () => void;
   onNextStep: () => void;
   onRun: () => void;
   onStop: () => void;
+  /** Save the captured field to page-objects.json; resolves with a user notice. */
+  onSavePageObject: () => Promise<{ ok: boolean; message: string }>;
 }) {
+  const [pageObjectNotice, setPageObjectNotice] = useState('');
+  const [pageObjectError, setPageObjectError] = useState('');
+  const [savingPageObject, setSavingPageObject] = useState(false);
+  useEffect(() => {
+    setPageObjectNotice('');
+    setPageObjectError('');
+  }, [draft]);
+  const saveToPageObject = async () => {
+    if (!draft || savingPageObject) return;
+    setSavingPageObject(true);
+    setPageObjectNotice('');
+    setPageObjectError('');
+    try {
+      const result = await onSavePageObject();
+      if (result.ok) setPageObjectNotice(result.message);
+      else setPageObjectError(result.message);
+    } catch (error) {
+      setPageObjectError(error instanceof Error ? error.message : 'Saving to the page object failed.');
+    } finally {
+      setSavingPageObject(false);
+    }
+  };
   const [value, setValue] = useState(draft?.form.interaction.value || 'New');
-  const [interaction, setInteraction] = useState<'set' | 'clear' | 'click' | 'assert'>(
+  const isReference = draft?.form.fieldDetails.valueType === 'reference';
+  const [interaction, setInteraction] = useState<CaptureInteraction>(
     draft?.form.interaction.type ?? 'set',
   );
   useEffect(() => {
     setValue(draft?.form.interaction.value || 'New');
-    setInteraction(draft?.form.interaction.type ?? 'set');
+    // Reference fields are lookups: search, then select the record.
+    setInteraction(
+      draft?.form.fieldDetails.valueType === 'reference' &&
+        draft?.form.interaction.type === 'set'
+        ? 'lookup'
+        : (draft?.form.interaction.type ?? 'set'),
+    );
   }, [draft]);
+  const valueError =
+    interaction === 'lookup' && !value.trim()
+      ? 'Search text is required: type what to search for, then the matching record is selected.'
+      : interaction === 'assert' && !value.trim()
+        ? 'Expected value is required for a Read / Assert step.'
+        : interaction === 'set' && !value.trim()
+          ? 'Value is required, or choose Clear to empty the field.'
+          : '';
   const [aiFields, setAiFields] = useState(false);
   const fields = ['Salutation', 'First Name', 'Last Name', 'Company', 'Email', 'Phone', 'Lead Status', 'Industry'];
   return (
@@ -253,10 +353,26 @@ function StepBuilderPanel({ draft, metadataNote, onClose, onAdd, onPrevStep, onN
                   <input value={draft ? `${draft.form.fieldDetails.label ?? ''} (${draft.form.fieldDetails.fieldApiName ?? 'unresolved'})` : 'Lead Status (Status)'} readOnly />
                 </Field>
                 <Field label="Value Type">
-                  <select value={draft?.form.fieldDetails.valueType === 'picklist' ? 'Picklist' : 'Text'} disabled>
+                  <select
+                    value={
+                      draft?.form.fieldDetails.valueType === 'picklist'
+                        ? 'Picklist'
+                        : isReference
+                          ? 'Lookup (reference)'
+                          : 'Text'
+                    }
+                    disabled
+                  >
                     <option>Text</option><option>Picklist</option><option>Variable</option>
+                    <option>Lookup (reference)</option>
                   </select>
                 </Field>
+                {isReference && (
+                  <p className="hint">
+                    This is a lookup field. The step searches by the text below and selects
+                    the matching record.
+                  </p>
+                )}
                 <p className="hint metadata">
                   {draft
                     ? `Identified from org metadata — ${draft.resolution.object}.${draft.resolution.fieldApiName} (${Math.round(draft.resolution.confidence * 100)}% confidence)`
@@ -271,14 +387,15 @@ function StepBuilderPanel({ draft, metadataNote, onClose, onAdd, onPrevStep, onN
           <section className="card">
             <h3>Interaction Type</h3>
             <Field label="Interaction">
-              <select value={interaction} onChange={(e) => setInteraction(e.target.value as typeof interaction)}>
+              <select value={interaction} onChange={(e) => setInteraction(e.target.value as CaptureInteraction)}>
                 <option value="set">Set</option>
+                {isReference && <option value="lookup">Set (Lookup)</option>}
                 <option value="clear">Clear</option>
                 <option value="click">Click</option>
                 <option value="assert">Read / Assert</option>
               </select>
             </Field>
-            <Field label={interaction === 'assert' ? 'Expected value' : 'Value'}>
+            <Field label={interaction === 'assert' ? 'Expected value' : interaction === 'lookup' ? 'Search text / select value' : 'Value'}>
               {draft?.form.fieldDetails.picklistValues?.length ? (
                 <select value={value} onChange={(e) => setValue(e.target.value)}>
                   {draft.form.fieldDetails.picklistValues.map((option) => (
@@ -289,10 +406,36 @@ function StepBuilderPanel({ draft, metadataNote, onClose, onAdd, onPrevStep, onN
                 <input value={value} onChange={(e) => setValue(e.target.value)} />
               )}
             </Field>
+            {valueError && <p className="field-error" role="alert">{valueError}</p>}
             <div className="radio-row">
               <label><input type="radio" name="after" defaultChecked /> Tab off field</label>
               <label><input type="radio" name="after" /> Press enter</label>
             </div>
+          </section>
+
+          <section className="card">
+            <h3>Page Object</h3>
+            <p className="hint">
+              Save this captured field to page-objects.json in the project folder, so
+              steps can reference it by screen and field name.
+            </p>
+            <button
+              className="btn secondary"
+              disabled={!draft || savingPageObject}
+              title={
+                !draft
+                  ? 'Capture a field first: right-click a field in your org'
+                  : 'Save this field to page-objects.json in the project folder'
+              }
+              onClick={() => void saveToPageObject()}
+            >
+              {savingPageObject ? 'Saving…' : 'Save field to Page Object'}
+            </button>
+            {!draft && (
+              <p className="hint">No field captured yet. Right-click a field in your org first.</p>
+            )}
+            {pageObjectNotice && <p className="hint metadata" role="status">{pageObjectNotice}</p>}
+            {pageObjectError && <p className="field-error" role="alert">{pageObjectError}</p>}
           </section>
 
           <section className="card collapsed"><h3>Waits</h3><Icon d={I.chevron} size={14} /></section>
@@ -301,8 +444,8 @@ function StepBuilderPanel({ draft, metadataNote, onClose, onAdd, onPrevStep, onN
 
         <div className="builder-foot">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn secondary" onClick={() => onAdd(value, false, interaction)}>Add</button>
-          <button className="btn primary" onClick={() => onAdd(value, true, interaction)}>Add &amp; Do</button>
+          <button className="btn secondary" disabled={Boolean(valueError)} title={valueError || 'Add this step'} onClick={() => onAdd(value, false, interaction)}>Add</button>
+          <button className="btn primary" disabled={Boolean(valueError)} title={valueError || 'Add this step and mark it done'} onClick={() => onAdd(value, true, interaction)}>Add &amp; Do</button>
         </div>
       </aside>
     </div>
@@ -328,7 +471,13 @@ function PalettePanel({ onClose, onPick }: {
             <section key={category} className="palette-group">
               <h3>{category}</h3>
               <div className="palette-grid">
-                {stepTypesInCategory(category).map((definition) => (
+                {(() => {
+                  const definitions = stepTypesInCategory(category);
+                  return category === 'Utility' &&
+                    !definitions.some((definition) => definition.id === 'test.call')
+                    ? [...definitions, CALL_TEST_DEFINITION]
+                    : definitions;
+                })().map((definition) => (
                   <button
                     key={definition.id}
                     className="palette-tile"
@@ -690,15 +839,20 @@ function OrgExplorer({ metadata, status, onRefresh, onAddApiCreate }: {
 
 
 
-function FilesView({ tree, root, notice, onOpenTest, onAction, onNewTest, onNewFolder }: {
+function FilesView({ tree, root, notice, running, orgConnected, concurrency, onOpenTest, onAction, onNewTest, onNewFolder, onRunMany }: {
   tree: ProjectTreeNode[];
   root: string;
   notice: string;
+  running: boolean;
+  orgConnected: boolean;
+  concurrency: number;
   onOpenTest: (node: ProjectTreeNode) => void;
   onAction: (action: 'rename' | 'duplicate' | 'delete' | 'new-test' | 'new-folder', node: ProjectTreeNode) => void;
   onNewTest: () => void;
   onNewFolder: () => void;
+  onRunMany: (nodes: ProjectTreeNode[]) => void;
 }) {
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const rows: { node: ProjectTreeNode; depth: number }[] = [];
   const walk = (nodes: ProjectTreeNode[], depth: number) => {
     for (const node of nodes) {
@@ -707,6 +861,30 @@ function FilesView({ tree, root, notice, onOpenTest, onAction, onNewTest, onNewF
     }
   };
   walk(tree, 0);
+  const testNodes = rows.filter(({ node }) => node.kind === 'test').map(({ node }) => node);
+  const selectedNodes = testNodes.filter((node) => selectedPaths.has(node.path));
+  const allSelected = testNodes.length > 0 && selectedNodes.length === testNodes.length;
+  const runAllHint = running
+    ? 'A run is already in progress'
+    : testNodes.length === 0
+      ? 'Create a test first'
+      : !orgConnected
+        ? 'Connect an org first (Connections)'
+        : `Run all ${testNodes.length} tests, ${concurrency} at a time`;
+  const runSelectedHint = running
+    ? 'A run is already in progress'
+    : selectedNodes.length === 0
+      ? 'Select at least one test with its checkbox'
+      : !orgConnected
+        ? 'Connect an org first (Connections)'
+        : `Run the ${selectedNodes.length} selected tests, ${concurrency} at a time`;
+  const toggleSelected = (node: ProjectTreeNode, checked: boolean) =>
+    setSelectedPaths((cur) => {
+      const next = new Set(cur);
+      if (checked) next.add(node.path);
+      else next.delete(node.path);
+      return next;
+    });
   return (
     <main className="editor files-view">
       <div className="editor-head">
@@ -715,7 +893,23 @@ function FilesView({ tree, root, notice, onOpenTest, onAction, onNewTest, onNewF
           <p>{root || 'Project folder'}</p>
         </div>
         <div className="welcome-actions">
-          <button className="btn primary" onClick={onNewTest}><Icon d={I.plus} size={14} /> New test</button>
+          <button
+            className="btn primary"
+            disabled={running || testNodes.length === 0 || !orgConnected}
+            title={runAllHint}
+            onClick={() => onRunMany(testNodes)}
+          >
+            <Icon d={I.play} size={14} /> Run all tests
+          </button>
+          <button
+            className="btn secondary"
+            disabled={running || selectedNodes.length === 0 || !orgConnected}
+            title={runSelectedHint}
+            onClick={() => onRunMany(selectedNodes)}
+          >
+            Run selected ({selectedNodes.length})
+          </button>
+          <button className="btn secondary" onClick={onNewTest}><Icon d={I.plus} size={14} /> New test</button>
           <button className="btn secondary" onClick={onNewFolder}><Icon d={I.folder} size={14} /> New folder</button>
         </div>
       </div>
@@ -725,10 +919,34 @@ function FilesView({ tree, root, notice, onOpenTest, onAction, onNewTest, onNewF
           <p className="hint">No files yet. Create a test or folder to start this project.</p>
         ) : (
           <table className="files-table">
-            <thead><tr><th>Name</th><th>Path</th><th>Type</th><th>Actions</th></tr></thead>
+            <thead><tr>
+              <th>
+                <input
+                  type="checkbox"
+                  aria-label="Select all tests"
+                  checked={allSelected}
+                  disabled={testNodes.length === 0}
+                  title={testNodes.length === 0 ? 'No tests to select' : 'Select every test in the project'}
+                  onChange={(e) =>
+                    setSelectedPaths(e.target.checked ? new Set(testNodes.map((n) => n.path)) : new Set())
+                  }
+                />
+              </th>
+              <th>Name</th><th>Path</th><th>Type</th><th>Actions</th>
+            </tr></thead>
             <tbody>
               {rows.map(({ node, depth }) => (
                 <tr key={node.path}>
+                  <td>
+                    {node.kind === 'test' && (
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${node.label} to run`}
+                        checked={selectedPaths.has(node.path)}
+                        onChange={(e) => toggleSelected(node, e.target.checked)}
+                      />
+                    )}
+                  </td>
                   <td style={{ paddingLeft: 12 + depth * 18 }}>
                     <Icon d={node.kind === 'folder' ? I.folder : I.flask} size={14} /> {node.label}
                     {node.badge ? ` (${node.badge})` : ''}
@@ -1004,25 +1222,36 @@ export default function App() {
   const [connectionsOpen, setConnectionsOpen] = useState(() => query.get('connections') === '1');
   const [aiOpen, setAiOpen] = useState(() => query.get('ai') === '1');
   const [connections, setConnections] = useState<Connection[]>([]);
-  const [running, setRunning] = useState(false);
+  const [activeRunIds, setActiveRunIds] = useState<string[]>([]);
+  const [startingRun, setStartingRun] = useState(false);
+  const running = startingRun || activeRunIds.length > 0;
   const [currentTest, setCurrentTest] = useState<TestCase | null>(null);
   const [currentPath, setCurrentPath] = useState<string | undefined>(undefined);
   const [projectErrors, setProjectErrors] = useState<string[]>([]);
   const [projectNotice, setProjectNotice] = useState('');
   const [captureDraft, setCaptureDraft] = useState<DraftResult | undefined>(undefined);
+  const [captureSnapshot, setCaptureSnapshot] = useState<ElementSnapshot | undefined>(undefined);
+  const [captureResolution, setCaptureResolution] = useState<FieldResolution | undefined>(undefined);
   const [metadata, setMetadata] = useState<MetadataObjectPayload[]>([]);
   const [metadataStatus, setMetadataStatus] = useState<MetadataStatus | null>(null);
   const [captureMetadataNote, setCaptureMetadataNote] = useState('');
   const [runHistory, setRunHistory] = useState<RunRecord[]>([]);
-  const [liveResults, setLiveResults] = useState<RunStepResult[]>([]);
-  const [pausedRun, setPausedRun] = useState<{ reason: 'error' | 'breakpoint'; result: RunStepResult } | null>(null);
+  const [liveRuns, setLiveRuns] = useState<LiveRun[]>([]);
+  const [pausedRuns, setPausedRuns] = useState<PausedRun[]>([]);
   const [pauseOnError, setPauseOnError] = useState(true);
   const [runNotice, setRunNotice] = useState('');
   const [settings, setSettings] = useState<AppSettings>({
     density: 'comfortable',
     defaultEnvironment: 'sandbox',
     defaultConnectionName: '',
-    runner: { pauseOnError: true, screenshotOnFailure: true, recordVideo: true },
+    runner: {
+      pauseOnError: true,
+      screenshotOnFailure: true,
+      recordVideo: true,
+      screenshotEveryStep: false,
+      concurrency: 2,
+      retryCount: 0,
+    },
   });
   const [profiles, setProfiles] = useState<EnvironmentProfile[]>([]);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
@@ -1037,7 +1266,42 @@ export default function App() {
     setNameDialog({ ...dialog, id: Date.now() + Math.random() });
   const [treeTab, setTreeTab] = useState<'all' | 'recent' | 'favourites'>('all');
   const [treeSearch, setTreeSearch] = useState('');
-  const [editorTab, setEditorTab] = useState<'settings' | 'assertions' | 'data'>('settings');
+  const [editorTab, setEditorTab] = useState<'settings' | 'assertions' | 'data' | 'variables' | 'testSettings'>('settings');
+  const [insertRequest, setInsertRequest] = useState<{ name: string; nonce: number } | null>(null);
+  const [referenceGraph, setReferenceGraph] = useState<Record<string, string[]>>({});
+  const [stepMenu, setStepMenu] = useState<{ stepId: string; x: number; y: number } | null>(null);
+  const projectTestNodes = (() => {
+    const found: ProjectTreeNode[] = [];
+    const walk = (nodes: ProjectTreeNode[]) => {
+      for (const node of nodes) {
+        if (node.kind === 'test') found.push(node);
+        if (node.children) walk(node.children);
+      }
+    };
+    walk(projectTree);
+    return found;
+  })();
+  const projectTestNames = projectTestNodes.map((node) => node.label);
+
+  // Reference graph (who calls / sets up whom) for cycle warnings.
+  useEffect(() => {
+    if (!window.orgsaathi || projectTestNodes.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      const graph: Record<string, string[]> = {};
+      for (const node of projectTestNodes) {
+        const result = await window.orgsaathi!.treeRead(node.path);
+        if (result.ok) {
+          graph[node.label] = referencedTests(
+            result.value.testCase as Record<string, unknown>,
+          );
+        }
+      }
+      if (!cancelled) setReferenceGraph(graph);
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectTree, currentTest?.name]);
   const projectOpen = Boolean(workspace?.open);
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null;
 
@@ -1173,6 +1437,7 @@ export default function App() {
     setCurrentTest(loaded);
     setCurrentPath(result.value.path);
     setSteps(loadedSteps);
+    setEditorTab('settings');
     if (loadedSteps[0]) setSelectedId(flatten(loadedSteps)[0]!.id);
     setProjectErrors([]);
     setProjectNotice(`Opened ${node.path}`);
@@ -1293,10 +1558,23 @@ export default function App() {
       if (result.ok) setRunHistory(result.value);
     });
     return window.orgsaathi.onRunEvent((event) => {
+      // Parallel runs: every event carries its runId, and live state is
+      // kept per run so concurrent tests never overwrite each other.
       if (event.type === 'started') {
-        setRunning(true);
-        setLiveResults([]);
-        setPausedRun(null);
+        setStartingRun(false);
+        setActiveRunIds((cur) => (cur.includes(event.runId) ? cur : [...cur, event.runId]));
+        setLiveRuns((cur) => {
+          const fresh: LiveRun = {
+            runId: event.runId,
+            testName: event.testName,
+            totalSteps: event.totalSteps,
+            results: [],
+            status: 'running',
+            attempt: 1,
+          };
+          // A new batch replaces finished cards; running cards stay.
+          return [...cur.filter((run) => run.status === 'running' && run.runId !== event.runId), fresh];
+        });
         setRunNotice(`Running ${event.testName} (${event.totalSteps} steps)…`);
         setSteps((cur) => {
           const reset = (list: UiStep[]): UiStep[] =>
@@ -1304,7 +1582,13 @@ export default function App() {
           return reset(cur);
         });
       } else if (event.type === 'step') {
-        setLiveResults((cur) => [...cur, event.result]);
+        setLiveRuns((cur) =>
+          cur.map((run) =>
+            run.runId === event.runId
+              ? { ...run, results: [...run.results, event.result] }
+              : run,
+          ),
+        );
         setSteps((cur) => {
           const apply = (list: UiStep[]): UiStep[] =>
             list.map((s) => ({
@@ -1314,19 +1598,55 @@ export default function App() {
             }));
           return apply(cur);
         });
+      } else if (event.type === 'retry') {
+        setLiveRuns((cur) =>
+          cur.map((run) =>
+            run.runId === event.runId
+              ? { ...run, attempt: event.attempt, maxAttempts: event.maxAttempts, results: [] }
+              : run,
+          ),
+        );
+        setRunNotice(
+          `Retrying ${event.testName}: attempt ${event.attempt} of ${event.maxAttempts}…`,
+        );
       } else if (event.type === 'paused') {
-        setPausedRun({ reason: event.reason, result: event.result });
+        setPausedRuns((cur) => [
+          ...cur.filter((paused) => paused.runId !== event.runId),
+          { runId: event.runId, reason: event.reason, result: event.result },
+        ]);
         setRail('executions');
       } else if (event.type === 'finished') {
-        setRunning(false);
-        setPausedRun(null);
+        setActiveRunIds((cur) => cur.filter((id) => id !== event.runId));
+        setPausedRuns((cur) => cur.filter((paused) => paused.runId !== event.runId));
+        setLiveRuns((cur) =>
+          cur.map((run) =>
+            run.runId === event.runId
+              ? {
+                  ...run,
+                  status: event.record.status,
+                  results: event.record.results,
+                  attempts: event.record.attempts,
+                  flaky: event.record.flaky,
+                  attempt: event.record.attempts ?? run.attempt,
+                }
+              : run,
+          ),
+        );
         setRunHistory((cur) => [event.record, ...cur.filter((r) => r.id !== event.record.id)]);
         setRunNotice(
-          `Run ${event.record.status}: ${event.record.summary.passed}/${event.record.summary.total} steps passed.`,
+          `${event.record.testName} ${event.record.status}` +
+            `${event.record.flaky ? ` (flaky, passed on attempt ${event.record.attempts})` : ''}: ` +
+            `${event.record.summary.passed}/${event.record.summary.total} steps passed.`,
         );
       } else if (event.type === 'failed') {
-        setRunning(false);
-        setPausedRun(null);
+        setStartingRun(false);
+        setActiveRunIds((cur) => cur.filter((id) => id !== event.runId));
+        setPausedRuns((cur) => cur.filter((paused) => paused.runId !== event.runId));
+        setLiveRuns((cur) =>
+          cur.map((run) =>
+            run.runId === event.runId ? { ...run, status: 'failed', error: event.error } : run,
+          ),
+        );
         setRunNotice(event.error);
       }
     });
@@ -1347,6 +1667,8 @@ export default function App() {
           : 'No org metadata fetched yet. Connect an org so fields resolve against real metadata.',
       );
       const resolution = resolveField(snapshot, orgMetadata);
+      setCaptureSnapshot(snapshot);
+      setCaptureResolution(resolution);
       setCaptureDraft(buildDraftStep(snapshot, resolution, orgMetadata));
       setBuilderOpen(true);
     });
@@ -1410,7 +1732,7 @@ export default function App() {
   const addCaptureDraft = (
     value: string,
     passed: boolean,
-    interaction: 'set' | 'clear' | 'click' | 'assert',
+    interaction: CaptureInteraction,
   ) => {
     ensureTest();
     if (captureDraft) {
@@ -1448,7 +1770,15 @@ export default function App() {
       });
       setSelectedId(step.id);
       setCaptureDraft(undefined);
-      setProjectNotice(interaction === 'assert' ? `Assertion step added: check the field equals "${value}". Right-click the next field to keep recording.` : 'Step added. Right-click the next field in your org to keep recording, or close the Step Builder.');
+      setCaptureSnapshot(undefined);
+      setCaptureResolution(undefined);
+      setProjectNotice(
+        interaction === 'assert'
+          ? `Assertion step added: check the field equals "${value}". Right-click the next field to keep recording.`
+          : step.core.type === 'ui.lookup'
+            ? `Lookup step added: search "${value}" and select the matching record. Right-click the next field to keep recording.`
+            : 'Step added. Right-click the next field in your org to keep recording, or close the Step Builder.',
+      );
     }
   };
 
@@ -1535,6 +1865,7 @@ export default function App() {
       .filter((s) => (s.core as unknown as Record<string, unknown>).breakpoint === true)
       .map((s) => s.id);
     setRail('executions');
+    setStartingRun(true);
     const result = await window.orgsaathi.runnerStart({
       testCase: { ...currentTest!, steps: steps.map(rebuild) },
       pauseOnError,
@@ -1542,16 +1873,122 @@ export default function App() {
       variables: activeProfile?.variables ?? {},
       recordVideo: settings.runner.recordVideo,
       screenshotOnFailure: settings.runner.screenshotOnFailure,
+      screenshotEveryStep: settings.runner.screenshotEveryStep,
+      retryCount: settings.runner.retryCount,
     });
-    if (!result.ok) {
-      setRunning(false);
-      setRunNotice(result.error);
-    }
+    setStartingRun(false);
+    if (!result.ok) setRunNotice(result.error);
   };
 
-  const decideRun = async (decision: 'continue' | 'abort') => {
-    setPausedRun(null);
-    await window.orgsaathi?.runnerDecide(decision);
+  /** Run all / Run selected: parallel batch through runner:start-many. */
+  const runManyTests = async (nodes: ProjectTreeNode[]) => {
+    if (running) return;
+    if (nodes.length === 0) {
+      setProjectNotice('Select at least one test to run.');
+      setRunNotice('Select at least one test to run.');
+      return;
+    }
+    if (!window.orgsaathi) {
+      setRunNotice('Running tests needs the desktop app and a connected org; this browser preview cannot run.');
+      setRail('executions');
+      return;
+    }
+    const status = await window.orgsaathi.salesforceStatus();
+    if (!status.ok || !status.value.connected) {
+      setRunNotice('No Salesforce org is connected. Open Connections and sign in before running tests.');
+      setRail('executions');
+      return;
+    }
+    const requests = [];
+    const unreadable: string[] = [];
+    for (const node of nodes) {
+      const read = await window.orgsaathi.treeRead(node.path);
+      if (!read.ok) {
+        unreadable.push(`${node.label}: ${read.error.split('\n')[0]}`);
+        continue;
+      }
+      const testCase = read.value.testCase as TestCase;
+      if (!testCase.steps || testCase.steps.length === 0) {
+        unreadable.push(`${node.label}: this test has no steps yet`);
+        continue;
+      }
+      requests.push({
+        testCase,
+        pauseOnError,
+        variables: activeProfile?.variables ?? {},
+        recordVideo: settings.runner.recordVideo,
+        screenshotOnFailure: settings.runner.screenshotOnFailure,
+        screenshotEveryStep: settings.runner.screenshotEveryStep,
+        retryCount: settings.runner.retryCount,
+      });
+    }
+    if (requests.length === 0) {
+      setRunNotice(
+        `None of the selected tests could run. ${unreadable.join(' · ')}`,
+      );
+      setRail('executions');
+      return;
+    }
+    setRail('executions');
+    setStartingRun(true);
+    setRunNotice(
+      `Running ${requests.length} test${requests.length === 1 ? '' : 's'}, ` +
+        `${settings.runner.concurrency} at a time…` +
+        (unreadable.length > 0 ? ` Skipped: ${unreadable.join(' · ')}` : ''),
+    );
+    const result = await window.orgsaathi.runnerStartMany(requests, {
+      concurrency: settings.runner.concurrency,
+    });
+    setStartingRun(false);
+    if (!result.ok) {
+      setRunNotice(result.error);
+      return;
+    }
+    const passedCount = result.value.filter((record) => record.status === 'passed').length;
+    const flakyCount = result.value.filter((record) => record.flaky).length;
+    setRunNotice(
+      `Batch finished: ${passedCount}/${result.value.length} tests passed` +
+        (flakyCount > 0 ? `, ${flakyCount} flaky (passed after retry)` : '') +
+        '.',
+    );
+    const history = await window.orgsaathi.runnerHistory();
+    if (history.ok) setRunHistory(history.value);
+  };
+
+  const saveCaptureToPageObject = async (): Promise<{ ok: boolean; message: string }> => {
+    if (!captureDraft || !captureSnapshot || !captureResolution) {
+      return {
+        ok: false,
+        message: 'Capture a field first: right-click a field in your org, then save it.',
+      };
+    }
+    if (!window.orgsaathi) {
+      return {
+        ok: false,
+        message: 'Saving page objects runs in the desktop app; this browser preview cannot write project files.',
+      };
+    }
+    const result = await window.orgsaathi.pageObjectSaveField(
+      captureSnapshot,
+      captureResolution,
+    );
+    if (!result.ok) return { ok: false, message: result.error };
+    return {
+      ok: true,
+      message:
+        `Saved "${result.value.label}" as ${result.value.fieldName} on the ` +
+        `"${result.value.screenName}" page object in page-objects.json.`,
+    };
+  };
+
+  const decideRun = async (decision: 'continue' | 'abort', runId: string) => {
+    setPausedRuns((cur) => cur.filter((paused) => paused.runId !== runId));
+    await window.orgsaathi?.runnerDecide(decision, runId);
+  };
+
+  const abortRun = async (runId?: string) => {
+    await window.orgsaathi?.runnerAbort(runId);
+    setRunNotice(runId ? 'Stopping that run…' : 'Stopping all runs…');
   };
 
   const exportReport = async (runId: string) => {
@@ -1561,7 +1998,7 @@ export default function App() {
   };
 
   const selected = flat.find((s) => s.id === selectedId) ?? flat[0];
-  const definition = selected ? getStepType(selected.core.type) : undefined;
+  const definition = selected ? definitionFor(selected.core.type) : undefined;
   const orgConnected =
     personas.some((persona) => persona.active && persona.tokenStored !== 'none') ||
     connections.some((connection) => connection.status === 'Connected') ||
@@ -1617,48 +2054,107 @@ export default function App() {
     const draft = draftStepFromPalette(picked);
     setSteps((cur) => [...cur, draft]);
     setSelectedId(draft.id);
+    setEditorTab('settings');
     setPaletteOpen(false);
   };
 
-  const updateSelectedParam = (name: string, value: string) => {
-    const param = definition?.parameters.find((entry) => entry.name === name);
+  const validationContext = {
+    projectTests: projectTestNames,
+    currentTestName: currentTest?.name,
+    referenceGraph,
+  };
+  const variableUses = collectVariables(
+    steps,
+    (currentTest?.variables ?? {}) as Record<string, unknown>,
+    activeProfile?.variables ?? {},
+  );
+  const variableNames = variableUses.map((use) => use.name);
+  const connectionNames = [
+    ...new Set([
+      ...personas.map((persona) => persona.name),
+      ...connections.map((connection) => connection.name),
+      ...(activeProfile ? [activeProfile.connection] : []),
+      ...(settings.defaultConnectionName ? [settings.defaultConnectionName] : []),
+    ].filter(Boolean)),
+  ];
+
+  const updateStepById = (id: string, updater: (step: UiStep) => UiStep) => {
     const apply = (list: UiStep[]): UiStep[] =>
-      list.map((s) => {
-        if (s.id !== selectedId) {
-          return { ...s, ...(s.children ? { children: apply(s.children) } : {}) };
-        }
-        const core = { ...(s.core as unknown as Record<string, unknown>) };
-        if (value === '' && param && !param.required) delete core[name];
-        else core[name] = param?.type === 'number' && value !== '' ? Number(value) : value;
-        return { ...s, core: core as unknown as CoreStep, ...(s.children ? { children: apply(s.children) } : {}) };
-      });
+      list.map((step) =>
+        step.id === id
+          ? updater(step)
+          : { ...step, ...(step.children ? { children: apply(step.children) } : {}) },
+      );
     setSteps((cur) => apply(cur));
   };
 
-  // Editor fields come from the palette definition, not just keys already
-  // on the step, so optional settings (an assertion's expected value,
-  // equals/contains) are always configurable.
-  const scalarParams: Array<[string, string, boolean]> = (() => {
-    if (!selected) return [];
-    const core = selected.core as unknown as Record<string, unknown>;
-    const fromDefinition = (definition?.parameters ?? [])
-      .filter((param) => ['string', 'number', 'value'].includes(param.type))
-      .map((param): [string, string, boolean] => [
-        param.name,
-        core[param.name] === undefined ? '' : String(core[param.name]),
-        param.required,
-      ]);
-    const known = new Set(fromDefinition.map(([name]) => name));
-    const extras = Object.entries(core)
-      .filter(([name, value]) => name !== 'id' && name !== 'type' && !known.has(name)
-        && ['string', 'number', 'boolean'].includes(typeof value))
-      .map(([name, value]): [string, string, boolean] => [name, String(value), false]);
-    return [...fromDefinition, ...extras];
-  })();
-  const complexParams = Object.entries(selected?.core ?? {}).filter(
-    ([name, value]) =>
-      name !== 'id' && name !== 'type' && !['string', 'number', 'boolean'].includes(typeof value),
-  );
+  const stepAction = (action: StepAction, step: UiStep) => {
+    setStepMenu(null);
+    if (action === 'rename') {
+      const core = step.core as unknown as Record<string, unknown>;
+      openNameDialog({
+        title: 'Rename step', label: 'Step name', initial: String(core.name ?? stepWording(step.core)),
+        confirmLabel: 'Rename step',
+        onSubmit: async (name) => {
+          setSteps((cur) => patchStep(cur, step.id, (record) => {
+            record.name = name;
+            return record;
+          }));
+          setProjectNotice(`Renamed step to "${name}".`);
+          return null;
+        },
+      });
+      return;
+    }
+    if (action === 'toggleDisabled') {
+      const wasDisabled = (step.core as unknown as Record<string, unknown>).disabled === true;
+      setSteps((cur) => patchStep(cur, step.id, (record) => {
+        if (wasDisabled) delete record.disabled;
+        else record.disabled = true;
+        return record;
+      }));
+      setProjectNotice(
+        wasDisabled
+          ? `Enabled step: ${stepWording(step.core)}`
+          : `Disabled step (the Runner will skip it): ${stepWording(step.core)}`,
+      );
+      return;
+    }
+    const result = applyStepOperation(steps, step.id, action, (core) =>
+      uiStepFromCore(core, `step-${Date.now()}`),
+    );
+    if (!result) {
+      setProjectNotice(
+        action === 'moveUp'
+          ? 'This step is already the first step here.'
+          : action === 'moveDown'
+            ? 'This step is already the last step here.'
+            : 'That step operation is not available here.',
+      );
+      return;
+    }
+    setSteps(result.steps);
+    if (result.selectId) setSelectedId(result.selectId);
+    else if (action === 'delete') setSelectedId('');
+    setProjectNotice(result.message);
+  };
+
+  const addCommentStep = () => {
+    if (!currentTest) {
+      setProjectNotice('Create or open a test before adding a comment.');
+      return;
+    }
+    const comment = uiStepFromCore(
+      { id: `comment-${Date.now()}`, type: 'utility.comment', text: 'Comment' } as CoreStep,
+      `comment-${Date.now()}`,
+    );
+    setSteps((cur) => insertStepAfter(cur, selected?.id ?? '', comment));
+    setSelectedId(comment.id);
+    setEditorTab('settings');
+    setProjectNotice('Comment step added. Edit its text in Step Settings.');
+  };
+
+  const selectedSibling = selected ? siblingInfo(steps, selected.id) : null;
 
   return (
     <div className={`app density-${settings.density}`}>
@@ -1777,24 +2273,28 @@ export default function App() {
             tree={projectTree}
             root={projectRoot}
             notice={projectNotice}
+            running={running}
+            orgConnected={orgConnected}
+            concurrency={settings.runner.concurrency}
             onOpenTest={(node) => { void openTreeTest(node); setRail('tests'); }}
             onAction={(action, node) => void treeAction(action, node)}
             onNewTest={newRootTest}
             onNewFolder={newRootFolder}
+            onRunMany={(nodes) => void runManyTests(nodes)}
           />
         ) : rail === 'plans' ? (
           <TestManagementView demo={query.get('demoTm') === '1'} />
         ) : rail === 'executions' ? (
           <ExecutionsView
             history={runHistory}
-            liveResults={liveResults}
+            liveRuns={liveRuns}
             running={running}
-            paused={pausedRun}
+            pausedRuns={pausedRuns}
             pauseOnError={pauseOnError}
             notice={runNotice}
             onTogglePauseOnError={setPauseOnError}
-            onDecide={(decision) => void decideRun(decision)}
-            onAbort={() => void window.orgsaathi?.runnerAbort()}
+            onDecide={(decision, runId) => void decideRun(decision, runId)}
+            onAbort={(runId) => void abortRun(runId)}
             onExport={(runId) => void exportReport(runId)}
           />
         ) : rail === 'settings' ? (
@@ -1833,6 +2333,22 @@ export default function App() {
           <div className="tree-toolbar">
             <button className="btn secondary" onClick={() => void newRootTest()}><Icon d={I.plus} size={12} /> New test</button>
             <button className="btn secondary" onClick={() => void newRootFolder()}><Icon d={I.folder} size={12} /> New folder</button>
+            <button
+              className="btn secondary"
+              disabled={running || projectTestNodes.length === 0 || !orgConnected}
+              title={
+                running
+                  ? 'A run is already in progress'
+                  : projectTestNodes.length === 0
+                    ? 'Create a test first'
+                    : !orgConnected
+                      ? 'Connect an org first (Connections)'
+                      : `Run all ${projectTestNodes.length} tests, ${settings.runner.concurrency} at a time. Use Files to run a selected subset.`
+              }
+              onClick={() => void runManyTests(projectTestNodes)}
+            >
+              <Icon d={I.play} size={12} /> Run all tests
+            </button>
           </div>
           {projectRoot && <div className="tree-root-note" title={projectRoot}>{projectRoot}</div>}
           {projectNotice && <p className="hint metadata tree-notice" role="status">{projectNotice}</p>}
@@ -1876,6 +2392,8 @@ export default function App() {
               <button className={`tab ${editorTab === 'settings' ? 'active' : ''}`} onClick={() => setEditorTab('settings')}>Step Settings</button>
               <button className={`tab ${editorTab === 'assertions' ? 'active' : ''}`} onClick={() => setEditorTab('assertions')}>Result Assertions</button>
               <button className={`tab ${editorTab === 'data' ? 'active' : ''}`} onClick={() => setEditorTab('data')}>Data Sources</button>
+              <button className={`tab ${editorTab === 'variables' ? 'active' : ''}`} onClick={() => setEditorTab('variables')}>Variables</button>
+              <button className={`tab ${editorTab === 'testSettings' ? 'active' : ''}`} onClick={() => setEditorTab('testSettings')}>Test Settings</button>
             </div>
           </div>
 
@@ -1891,7 +2409,36 @@ export default function App() {
             </section>
           )}
 
-          {editorTab !== 'settings' ? (
+          {editorTab === 'variables' ? (
+            <VariablesPanel
+              key={`${currentPath ?? ''}-${currentTest.name}`}
+              testVariables={(currentTest.variables ?? {}) as Record<string, unknown>}
+              uses={variableUses}
+              profileName={activeProfile?.name ?? null}
+              profileVariables={activeProfile?.variables ?? {}}
+              hasSelectedStep={Boolean(selected)}
+              onChange={(variables) =>
+                setCurrentTest((cur) => (cur ? { ...cur, variables: variables as Record<string, string> } : cur))
+              }
+              onInsert={(name) => {
+                setInsertRequest({ name, nonce: Date.now() });
+                setEditorTab('settings');
+                setProjectNotice(`Inserted {${name}} into the selected step.`);
+              }}
+              onOpenSettings={() => setRail('settings')}
+            />
+          ) : editorTab === 'testSettings' ? (
+            <TestSettingsPanel
+              description={currentTest.description ?? ''}
+              connection={currentTest.connection ?? ''}
+              connectionNames={connectionNames}
+              extras={currentTest as unknown as TestExtras}
+              validation={validationContext}
+              onChange={(patch) =>
+                setCurrentTest((cur) => (cur ? ({ ...cur, ...patch } as TestCase) : cur))
+              }
+            />
+          ) : editorTab !== 'settings' ? (
             <section className="editor-card">
               <h2>{editorTab === 'assertions' ? 'Result Assertions' : 'Data Sources'}</h2>
               {(() => {
@@ -1944,36 +2491,19 @@ export default function App() {
               </span>
             </div>
             {definition && <p className="hint step-description">{definition.description}</p>}
-            {scalarParams.length > 0 ? (
-              <div className="form-grid">
-                {scalarParams.map(([name, value, required]) => (
-                  <Field key={`${selected.id}-${name}`} label={required ? name : `${name} (optional)`}>
-                    <input
-                      value={value}
-                      onChange={(e) => updateSelectedParam(name, e.target.value)}
-                      placeholder={name === 'expected' || name === 'expectedMessage' || name === 'expectedLabel'
-                        ? 'Expected text, or {Variable}'
-                        : 'Value or {Variable}'}
-                    />
-                  </Field>
-                ))}
-              </div>
-            ) : (
-              <p className="hint">This step has no editable settings.</p>
-            )}
-            {complexParams.map(([name, value]) => (
-              <Field key={`${selected.id}-${name}`} label={name}>
-                <input value={JSON.stringify(value)} readOnly />
-              </Field>
-            ))}
+            <StepEditor
+              key={selected.id}
+              step={selected}
+              metadata={metadata}
+              variableNames={variableNames}
+              connectionNames={connectionNames}
+              validation={validationContext}
+              insertRequest={insertRequest}
+              onUpdate={(updater) => updateStepById(selected.id, updater)}
+            />
             {kindOf(selected) === 'screen' && (
               <p className="hint">Screen context step. The Runner auto-navigates here before child steps run.</p>
             )}
-            <div className="editor-options">
-              <label className="check-row"><input type="checkbox" defaultChecked /> Screenshot after step</label>
-              <label className="check-row"><input type="checkbox" /> Skip on error</label>
-              <label className="check-row"><input type="checkbox" checked={(selected.core as unknown as Record<string, unknown>).breakpoint === true} onChange={(e) => updateSelectedParam('breakpoint', e.target.checked as unknown as string)} /> Breakpoint</label>
-            </div>
             <p className="hint metadata">Metadata-first identification: object and field API name are stored, never a CSS selector.</p>
           </section>
           )}
@@ -2017,6 +2547,56 @@ export default function App() {
             </div>
           </div>
           <div className="progress"><span style={{ width: `${flat.length > 0 ? (passed / flat.length) * 100 : 0}%` }} /></div>
+          <div className="checklist-toolbar">
+            <button
+              className="btn secondary"
+              disabled={!selected}
+              title={selected ? 'Clone the selected step' : 'Select a step first'}
+              onClick={() => selected && stepAction('clone', selected)}
+            >
+              Clone
+            </button>
+            <button
+              className="btn secondary"
+              disabled={!selected}
+              title={selected ? 'Rename the selected step' : 'Select a step first'}
+              onClick={() => selected && stepAction('rename', selected)}
+            >
+              Rename
+            </button>
+            <button
+              className="btn secondary"
+              disabled={!selected || !selectedSibling || selectedSibling.index === 0}
+              title={!selected ? 'Select a step first' : selectedSibling && selectedSibling.index === 0 ? 'Already the first step here' : 'Move the selected step up'}
+              onClick={() => selected && stepAction('moveUp', selected)}
+            >
+              Move up
+            </button>
+            <button
+              className="btn secondary"
+              disabled={!selected || !selectedSibling || selectedSibling.index === selectedSibling.count - 1}
+              title={!selected ? 'Select a step first' : selectedSibling && selectedSibling.index === selectedSibling.count - 1 ? 'Already the last step here' : 'Move the selected step down'}
+              onClick={() => selected && stepAction('moveDown', selected)}
+            >
+              Move down
+            </button>
+            <button
+              className="btn secondary"
+              disabled={!hasTest}
+              title={hasTest ? 'Add a comment step after the selected step' : 'Create or open a test first'}
+              onClick={addCommentStep}
+            >
+              Add comment
+            </button>
+            <button
+              className="btn secondary"
+              disabled={!selected}
+              title={selected ? 'Delete the selected step' : 'Select a step first'}
+              onClick={() => selected && stepAction('delete', selected)}
+            >
+              Delete
+            </button>
+          </div>
           <div className="steps">
             {steps.length === 0 && (
               <div className="steps-empty">
@@ -2028,7 +2608,12 @@ export default function App() {
                 </p>
               </div>
             )}
-            <StepRows steps={steps} depth={0} selectedId={selected?.id ?? ''} onSelect={(s) => setSelectedId(s.id)} />
+            <StepRows
+              steps={steps} depth={0} selectedId={selected?.id ?? ''}
+              onSelect={(s) => setSelectedId(s.id)}
+              onAction={stepAction}
+              onContextMenu={(step, x, y) => setStepMenu({ stepId: step.id, x, y })}
+            />
             <button className="add-step" onClick={() => setPaletteOpen(true)} disabled={!hasTest} title={paletteHint}>
               <Icon d={I.plus} size={13} /> Add Step
             </button>
@@ -2056,6 +2641,45 @@ export default function App() {
         <span className="status-item ai"><Icon d={I.sparkle} size={13} /> AI Assistant</span>
       </footer>
 
+      {stepMenu && (() => {
+        const menuStep = flat.find((step) => step.id === stepMenu.stepId);
+        if (!menuStep) return null;
+        const menuSibling = siblingInfo(steps, menuStep.id);
+        const menuDisabled = (menuStep.core as unknown as Record<string, unknown>).disabled === true;
+        const item = (action: StepAction, label: string, disabled = false, title = '') => (
+          <button
+            key={action}
+            disabled={disabled}
+            title={title}
+            onClick={() => stepAction(action, menuStep)}
+          >
+            {label}
+          </button>
+        );
+        return (
+          <div
+            className="step-context-menu"
+            role="menu"
+            aria-label="Step actions"
+            style={{ left: stepMenu.x, top: stepMenu.y }}
+            onMouseLeave={() => setStepMenu(null)}
+          >
+            {item('clone', 'Clone step')}
+            {item('rename', 'Rename step…')}
+            {item('toggleDisabled', menuDisabled ? 'Enable step' : 'Disable step')}
+            {item('moveUp', 'Move up', !menuSibling || menuSibling.index === 0,
+              menuSibling && menuSibling.index === 0 ? 'Already the first step here' : '')}
+            {item('moveDown', 'Move down',
+              !menuSibling || menuSibling.index === menuSibling.count - 1,
+              menuSibling && menuSibling.index === menuSibling.count - 1
+                ? 'Already the last step here' : '')}
+            <button onClick={() => { setStepMenu(null); addCommentStep(); }}>
+              Add comment after
+            </button>
+            {item('delete', 'Delete step')}
+          </div>
+        );
+      })()}
       {nameDialog && <NameDialog key={nameDialog.id} dialog={nameDialog} onClose={(id) => setNameDialog((cur) => (cur && cur.id === id ? null : cur))} />}
       {builderOpen && (
         <StepBuilderPanel
@@ -2067,6 +2691,7 @@ export default function App() {
           onNextStep={() => moveStepSelection(1)}
           onRun={() => void runAll()}
           onStop={() => { void stopRun(); closeBuilder(); }}
+          onSavePageObject={saveCaptureToPageObject}
         />
       )}
       {paletteOpen && (

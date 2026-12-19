@@ -25,3 +25,6 @@
 .exec-history-list small { display: block; color: #52635f; margin-top: 2px; }
 .exec-detail { flex: 1; min-width: 0; }
 .exec-detail-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 13px; }
+.flaky-badge { display: inline-block; font-size: 11px; font-weight: 600; color: #b45309; background: #fffaeb; border: 1px solid #f5d48a; border-radius: 999px; padding: 1px 8px; vertical-align: middle; }
+.exec-live-run { border-top: 1px solid #eef3f2; padding: 10px 0; }
+.exec-live-run:first-of-type { border-top: none; padding-top: 0; }

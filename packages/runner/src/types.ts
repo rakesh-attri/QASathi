@@ -89,12 +89,72 @@ export type Step =
   | SetVariableStep
   | BaseStep;
 
+export interface CallableInput {
+  name: string;
+  /** Value used when the caller passes nothing; without one the input is required. */
+  defaultValue?: string | number | boolean | null;
+}
+
+export interface CallableDeclaration {
+  inputs: CallableInput[];
+  outputs: string[];
+}
+
 export interface TestCase {
   formatVersion: number;
   name: string;
+  description?: string;
   connection?: string;
   variables?: Record<string, string>;
+  /**
+   * Test that runs before this one, loaded through RunOptions.loadTest
+   * and sharing this test's variables. Setup failure skips this test's
+   * steps; teardown still runs.
+   */
+  setupTest?: string;
+  /** Test that always runs after this one, even on failure. Shares variables. */
+  teardownTest?: string;
+  /** Inputs/outputs declared for Call Test steps that call this test. */
+  callable?: CallableDeclaration;
   steps: Step[];
+}
+
+
+/** Page object model (structural mirror of the core JSON format). */
+export interface PageObjectFieldLike {
+  name: string;
+  label: string;
+  object?: string;
+  field?: string;
+  selector?: string;
+  frame?: string;
+  kind?: string;
+}
+export interface PageObjectLike {
+  name: string;
+  object?: string;
+  fields: PageObjectFieldLike[];
+}
+
+/**
+ * One generic UI action dispatched to a driver. `action` is the step
+ * type without the "ui."/"salesforce." prefix (for example "lookup",
+ * "tableRowClick", "frameSwitch"); the rest of the step rides along.
+ * Drivers return text/value/visible/checked for read-style actions and
+ * throw a plain-language error (listing visible options where that
+ * helps) when the target cannot be found or acted on.
+ */
+export interface UiActionRequest {
+  action: string;
+  [key: string]: unknown;
+}
+export interface UiActionResult {
+  text?: string;
+  value?: string;
+  visible?: boolean;
+  checked?: boolean;
+  url?: string;
+  options?: string[];
 }
 
 /** Implemented by the desktop app (Playwright) and by test fakes. */
@@ -105,6 +165,10 @@ export interface UiDriver {
   navigateScreen?(step: ScreenStep, variables: Readonly<Record<string, string>>): Promise<void>;
   setField(step: SetFieldStep): Promise<void>;
   click(step: ClickStep): Promise<void>;
+  /** Lookup search-and-select; falls back to performUiAction when absent. */
+  lookup?(step: BaseStep): Promise<void>;
+  /** Generic handler for the newer UI steps (tables, frames, drag, ...). */
+  performUiAction?(request: UiActionRequest): Promise<UiActionResult>;
   readField(step: AssertFieldStep): Promise<string>;
   screenshot?(): Promise<string>;
 }
@@ -119,6 +183,20 @@ export interface ApiDriver {
     leadId: string,
     options: { createOpportunity: boolean },
   ): Promise<Record<string, unknown>>;
+  read?(object: string, recordId: string, fields?: string[]): Promise<Record<string, unknown>>;
+  upsert?(object: string, externalIdField: string, fields: Record<string, string>): Promise<Record<string, unknown>>;
+  composite?(
+    requests: Array<Record<string, unknown>>,
+    options?: { allOrNone?: boolean },
+  ): Promise<Record<string, unknown>>;
+  toolingQuery?(query: string): Promise<Array<Record<string, unknown>>>;
+  metadataDeployCheck?(deployId?: string): Promise<Record<string, unknown>>;
+  search?(query: string): Promise<Array<Record<string, unknown>>>;
+  describe?(object: string): Promise<Record<string, unknown>>;
+  limits?(): Promise<Record<string, unknown>>;
+  cloneRecord?(object: string, recordId: string, fields?: Record<string, string>): Promise<Record<string, unknown>>;
+  apex?(className: string, method: string | undefined, parameters: Record<string, unknown>): Promise<Record<string, unknown>>;
+  databaseQuery?(connection: string, query: string): Promise<unknown>;
 }
 
 export interface Drivers {
@@ -168,9 +246,25 @@ export interface RunOptions {
   readFile?: (path: string) => Promise<string> | string;
   /** Read a binary data file (.xlsx). Falls back to readFile base64 text. */
   readBinaryFile?: (path: string) => Promise<Uint8Array> | Uint8Array;
-  /** Load a callable test by name/path for test.call steps. */
+  /**
+   * Load a linked test by name/path: Call Test steps, and the
+   * setupTest / teardownTest references on a test. The CLI resolves
+   * names next to the test file; the desktop app resolves project
+   * tests. Without a loader, linked tests fail with a clear message
+   * (and teardown is still attempted) instead of being skipped.
+   */
   loadTest?: (name: string) => Promise<TestCase> | TestCase;
+  /**
+   * Resolve a data file path (SQLite steps) to a real filesystem path,
+   * for example relative to the test file. Defaults to the path as
+   * written, relative to the process working directory.
+   */
+  resolveDataPath?: (path: string) => string;
   /** Injectable clock for deterministic tests. */
   now?: () => number;
+  /** Injectable randomness (0..1) for deterministic data-generation tests. */
+  random?: () => number;
+  /** Page objects used as locator fallback for steps that reference them. */
+  pageObjects?: PageObjectLike[] | { pageObjects: PageObjectLike[] };
   onStepResult?: (result: StepResult) => void;
 }

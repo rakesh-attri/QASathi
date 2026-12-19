@@ -6,6 +6,8 @@ export interface MetadataField {
   /** Salesforce field type, e.g. string, picklist, boolean, date, reference. */
   type: string;
   picklistValues?: string[];
+  /** Target objects for reference (lookup) fields. */
+  referenceTo?: string[];
   required?: boolean;
   updateable?: boolean;
 }
@@ -28,6 +30,12 @@ export interface PageContext {
   modalTitle?: string;
   recordId?: string;
   appName?: string;
+  /** Visualforce page name when the element lives in a /apex/ frame. */
+  visualforcePage?: string;
+  /** True when an Aura runtime ($A) is present on the page. */
+  aura?: boolean;
+  /** URL of the frame the element was captured in, when framed. */
+  frameUrl?: string;
 }
 
 /** Snapshot of one element the user right-clicked in the embedded browser. */
@@ -47,6 +55,10 @@ export interface ElementSnapshot {
   pageContext: PageContext;
   disabled?: boolean;
   readOnly?: boolean;
+  /** True when captured inside a Visualforce (/apex/) frame or page. */
+  isVisualforce?: boolean;
+  /** Nearest Aura/Lightning component tag in the ancestry, when known. */
+  auraComponent?: string;
   /** Visible options for select-like elements. */
   options?: string[];
 }
@@ -55,7 +67,28 @@ export type ResolutionMethod =
   | "metadata-context"
   | "metadata-unique-label"
   | "api-name"
+  | "page-object"
   | "unresolved";
+
+/** Page object model (structural mirror of the core JSON format). */
+export interface PageObjectFieldLike {
+  name: string;
+  label: string;
+  object?: string;
+  field?: string;
+  selector?: string;
+  frame?: string;
+  kind?: string;
+}
+export interface PageObjectLike {
+  name: string;
+  object?: string;
+  fields: PageObjectFieldLike[];
+}
+export interface PageObjectFileLike {
+  formatVersion: 1;
+  pageObjects: PageObjectLike[];
+}
 
 export interface FieldCandidate {
   object: string;
@@ -78,4 +111,10 @@ export interface FieldResolution {
   reason: string;
   /** True when a human must confirm or repair this identification. */
   needsRepair: boolean;
+  /** Page object the field was resolved from, when method is page-object. */
+  pageObject?: string;
+  pageObjectField?: string;
+  /** Fallback selector/frame from the page object, when present. */
+  selector?: string;
+  frame?: string;
 }

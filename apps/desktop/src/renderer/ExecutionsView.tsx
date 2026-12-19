@@ -1,28 +1,57 @@
 import { useState } from 'react';
 import './executions.css';
 
+export interface LiveRun {
+  runId: string;
+  testName: string;
+  totalSteps: number;
+  results: RunStepResult[];
+  status: 'running' | 'passed' | 'failed' | 'aborted';
+  /** Current attempt (1-based) when retries are configured. */
+  attempt: number;
+  maxAttempts?: number | undefined;
+  attempts?: number | undefined;
+  flaky?: boolean | undefined;
+  error?: string;
+}
+
+export interface PausedRun {
+  runId: string;
+  testName?: string;
+  reason: 'error' | 'breakpoint';
+  result: RunStepResult;
+}
+
 export interface ExecutionsViewProps {
   history: RunRecord[];
-  liveResults: RunStepResult[];
+  liveRuns: LiveRun[];
   running: boolean;
-  paused: { reason: 'error' | 'breakpoint'; result: RunStepResult } | null;
+  pausedRuns: PausedRun[];
   pauseOnError: boolean;
   notice: string;
   onTogglePauseOnError: (value: boolean) => void;
-  onDecide: (decision: 'continue' | 'abort') => void;
-  onAbort: () => void;
+  onDecide: (decision: 'continue' | 'abort', runId: string) => void;
+  onAbort: (runId?: string) => void;
   onExport: (runId: string) => void;
 }
 
 function statusMark(status: string): string {
-  return status === 'passed' ? '✓' : status === 'failed' ? '✕' : '–';
+  return status === 'passed' ? '✓' : status === 'failed' || status === 'aborted' ? '✕' : '–';
+}
+
+export function FlakyBadge({ attempts }: { attempts?: number | undefined }) {
+  return (
+    <span className="flaky-badge" title="Passed only after a retry; investigate the earlier failure">
+      Flaky{attempts ? ` · ${attempts} attempts` : ''}
+    </span>
+  );
 }
 
 function StepResultRows({ results }: { results: RunStepResult[] }) {
   return (
     <ol className="exec-steps">
-      {results.map((result) => (
-        <li key={`${result.path}-${result.stepId}`} className={`exec-step ${result.status}`}>
+      {results.map((result, index) => (
+        <li key={`${result.path}-${result.stepId}-${index}`} className={`exec-step ${result.status}`}>
           <span className={`exec-mark ${result.status}`}>{statusMark(result.status)}</span>
           <span className="exec-step-label">
             <strong>{result.path}</strong> {result.label}
@@ -49,6 +78,7 @@ export default function ExecutionsView(props: ExecutionsViewProps) {
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
   const selected =
     props.history.find((record) => record.id === selectedId) ?? props.history[0];
+  const activeCount = props.liveRuns.filter((run) => run.status === 'running').length;
 
   return (
     <main className="executions">
@@ -67,37 +97,69 @@ export default function ExecutionsView(props: ExecutionsViewProps) {
             Pause on error
           </label>
           {props.running && (
-            <button className="btn secondary" onClick={props.onAbort}>
-              Stop run
+            <button className="btn secondary" onClick={() => props.onAbort()}>
+              Stop {activeCount > 1 ? `all ${activeCount} runs` : 'run'}
             </button>
           )}
         </div>
       </div>
 
-      {props.notice && <p className="hint metadata">{props.notice}</p>}
+      {props.notice && <p className="hint metadata" role="status">{props.notice}</p>}
 
-      {props.paused && (
-        <section className="exec-paused" role="alert">
+      {props.pausedRuns.map((paused) => (
+        <section key={paused.runId} className="exec-paused" role="alert">
           <strong>
-            Paused {props.paused.reason === 'breakpoint' ? 'at a breakpoint' : 'on error'} — step{' '}
-            {props.paused.result.path}: {props.paused.result.label}
+            Paused {paused.reason === 'breakpoint' ? 'at a breakpoint' : 'on error'}
+            {(paused.testName ?? props.liveRuns.find((run) => run.runId === paused.runId)?.testName) ? ` in ${paused.testName ?? props.liveRuns.find((run) => run.runId === paused.runId)?.testName}` : ''} — step {paused.result.path}:{' '}
+            {paused.result.label}
           </strong>
-          {props.paused.result.explanation && <p>{props.paused.result.explanation}</p>}
+          {paused.result.explanation && <p>{paused.result.explanation}</p>}
           <div className="exec-paused-actions">
-            <button className="btn primary" onClick={() => props.onDecide('continue')}>
+            <button className="btn primary" onClick={() => props.onDecide('continue', paused.runId)}>
               Continue
             </button>
-            <button className="btn secondary" onClick={() => props.onDecide('abort')}>
+            <button className="btn secondary" onClick={() => props.onDecide('abort', paused.runId)}>
               Abort run
             </button>
           </div>
         </section>
-      )}
+      ))}
 
-      {(props.running || props.liveResults.length > 0) && (
+      {props.liveRuns.length > 0 && (
         <section className="exec-card">
-          <h2>{props.running ? 'Running now…' : 'Latest run'}</h2>
-          <StepResultRows results={props.liveResults} />
+          <h2>
+            {activeCount > 0
+              ? `Running now… (${activeCount} parallel ${activeCount === 1 ? 'run' : 'runs'})`
+              : 'Latest runs'}
+          </h2>
+          {props.liveRuns.map((run) => (
+            <div key={run.runId} className="exec-live-run">
+              <div className="exec-detail-head">
+                <strong>
+                  {run.testName} — {run.status}
+                  {run.attempt > 1 || (run.maxAttempts ?? 1) > 1
+                    ? ` · attempt ${run.attempt}${run.maxAttempts ? ` of ${run.maxAttempts}` : ''}`
+                    : ''}
+                  {run.flaky ? <> <FlakyBadge attempts={run.attempts} /></> : null}
+                </strong>
+                {run.status === 'running' && (
+                  <button
+                    className="btn ghost"
+                    aria-label={`Stop ${run.testName}`}
+                    onClick={() => props.onAbort(run.runId)}
+                  >
+                    Stop
+                  </button>
+                )}
+              </div>
+              {run.error && <p className="hint" role="alert">{run.error}</p>}
+              {run.results.length === 0 && run.status === 'running' ? (
+                <p className="hint">Waiting for the first step result…</p>
+              ) : (
+                <StepResultRows results={run.results} />
+              )}
+            </div>
+          ))}
         </section>
       )}
 
@@ -105,7 +167,8 @@ export default function ExecutionsView(props: ExecutionsViewProps) {
         <h2>Run history</h2>
         {props.history.length === 0 ? (
           <p className="hint">
-            No runs yet. Connect an org, then press Run test in Studio — results will appear here.
+            No runs yet. Connect an org, then press Run test in Studio — or Run all in
+            Files — and results will appear here.
           </p>
         ) : (
           <div className="exec-history">
@@ -119,9 +182,13 @@ export default function ExecutionsView(props: ExecutionsViewProps) {
                     <span className={`exec-mark ${record.status}`}>{statusMark(record.status)}</span>
                     <span>
                       <strong>{record.testName}</strong>
+                      {record.flaky && <> <FlakyBadge attempts={record.attempts} /></>}
                       <small>
                         {new Date(record.startedAt).toLocaleString()} · {record.summary.passed}/
                         {record.summary.total} passed · {(record.durationMs / 1000).toFixed(0)}s
+                        {record.attempts && record.attempts > 1
+                          ? ` · ${record.attempts} attempts`
+                          : ''}
                       </small>
                     </span>
                   </button>
@@ -133,11 +200,20 @@ export default function ExecutionsView(props: ExecutionsViewProps) {
                 <div className="exec-detail-head">
                   <strong>
                     {selected.testName} — {selected.status}
+                    {selected.flaky ? <> <FlakyBadge attempts={selected.attempts} /></> : null}
                   </strong>
                   <button className="btn secondary" onClick={() => props.onExport(selected.id)}>
                     Export HTML report
                   </button>
                 </div>
+                {selected.attempts && selected.attempts > 1 && (
+                  <p className="hint">
+                    {selected.flaky
+                      ? `Flaky: passed on attempt ${selected.attempts} after earlier failure(s) (${(selected.attemptStatuses ?? []).join(', ')}). Investigate the earlier failure.`
+                      : `${selected.attempts} attempts (${(selected.attemptStatuses ?? []).join(', ')}).`}
+                  </p>
+                )}
+                {selected.screenshotWarning && <p className="hint">{selected.screenshotWarning}</p>}
                 <StepResultRows results={selected.results} />
                 {selected.videoFileUrl || selected.videoPath ? (
                   <div className="exec-video">
@@ -158,7 +234,10 @@ export default function ExecutionsView(props: ExecutionsViewProps) {
                     </p>
                   </div>
                 ) : selected.videoWarning ? (
-                  <p className="hint">{selected.videoWarning}</p>
+                  <p className="hint">
+                    {selected.videoWarning}
+                    {selected.framesPath ? ` Frames: ${selected.framesPath}` : ''}
+                  </p>
                 ) : null}
               </div>
             )}

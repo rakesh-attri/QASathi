@@ -7,6 +7,9 @@ import type {
   TestCase,
 } from "./types.js";
 import { parseXlsx } from "./excel.js";
+import { readSqliteRows } from "./data-factory.js";
+import { Script } from "node:vm";
+import type { UiActionResult } from "./types.js";
 
 type Variables = Record<string, unknown>;
 
@@ -18,12 +21,20 @@ function stringify(value: unknown): string {
 
 /** Replace {Name} references; throws a readable error when missing. */
 export function interpolate(value: string, variables: Record<string, unknown>): string {
-  return value.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_m, name: string) => {
-    if (!(name in variables)) {
-      throw new Error(`Variable {${name}} has no value yet. An earlier step must set it.`);
-    }
-    return stringify(variables[name]);
-  });
+  // {{ and }} are literal braces (for example SOSL FIND {{Acme}}).
+  const OPEN = "\u0000";
+  const CLOSE = "\u0001";
+  return value
+    .replaceAll("{{", OPEN)
+    .replaceAll("}}", CLOSE)
+    .replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_m, name: string) => {
+      if (!(name in variables)) {
+        throw new Error(`Variable {${name}} has no value yet. An earlier step must set it.`);
+      }
+      return stringify(variables[name]);
+    })
+    .replaceAll(OPEN, "{")
+    .replaceAll(CLOSE, "}");
 }
 
 function interpolateStep<T>(step: T, variables: Variables): T {
@@ -33,7 +44,7 @@ function interpolateStep<T>(step: T, variables: Variables): T {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(step as Record<string, unknown>)) {
       out[k] =
-        k === "children" || k === "elseChildren" || k === "defaultChildren" || k === "cases"
+        k === "children" || k === "elseChildren" || k === "defaultChildren" || k === "catchChildren" || k === "cases" || k === "code"
           ? v
           : interpolateStep(v, variables);
     }
@@ -148,6 +159,9 @@ export function describeStep(step: Step): string {
     case "data.readCsv": return `Read CSV file ${String(s.path ?? "")} into {${String(s.outputVariable ?? "")}}`;
     case "data.readJson": return `Read JSON file ${String(s.path ?? "")} into {${String(s.outputVariable ?? "")}}`;
     case "data.readExcel": return `Read Excel file ${String(s.path ?? "")}${s.sheet ? ` sheet ${String(s.sheet)}` : ""} into {${String(s.outputVariable ?? "")}}`;
+    case "data.readSqlite": return s.table
+      ? `Read SQLite table ${String(s.table)} from ${String(s.path ?? "")} into {${String(s.outputVariable ?? "")}}`
+      : `Read SQLite file ${String(s.path ?? "")} into {${String(s.outputVariable ?? "")}}`;
     case "control.if": return `If ${String(s.condition ?? "")}`;
     case "control.forEach": return `For each {${String(s.itemVariable ?? "")}} in ${String(s.items ?? "")}`;
     case "control.while": return `While ${String(s.condition ?? "")}`;
@@ -164,7 +178,82 @@ export function describeStep(step: Step): string {
     case "utility.comment": return String(s.text ?? "Comment");
     case "utility.log": return `Log: ${String(s.message ?? "")}`;
     case "utility.fail": return `Fail the test: ${String(s.message ?? "")}`;
-    default: return step.type;
+    default: return describeExtendedStep(s) ?? step.type;
+  }
+}
+
+
+/** Checklist wording for the extended (Wave B) step types. */
+function describeExtendedStep(s: Record<string, unknown>): string | undefined {
+  const target = String(s.label ?? s.fieldLabel ?? s.field ?? "element");
+  switch (s.type) {
+    case "ui.relatedListAction": return `Click ${String(s.action ?? "")} in the ${String(s.relatedList ?? "")} related list`;
+    case "ui.relatedListAssertRow": return `Check "${String(s.rowText ?? "")}" is in the ${String(s.relatedList ?? "")} related list`;
+    case "ui.listViewSelect": return `Select the ${String(s.listView ?? "")} list view`;
+    case "ui.listViewSearch": return `Search the list for ${String(s.searchText ?? "")}`;
+    case "ui.tableRowClick": return `Click the table row "${String(s.rowText ?? "")}"`;
+    case "ui.tableRowAssert": return `Check the table row "${String(s.rowText ?? "")}"`;
+    case "ui.frameSwitch": return s.frame === "main" ? "Switch back to the main page" : `Switch to the ${String(s.frame ?? "")} frame`;
+    case "ui.dragDrop": return `Drag ${String(s.sourceLabel ?? "")} onto ${String(s.targetLabel ?? "")}`;
+    case "ui.fileUpload": return `Upload file ${String(s.path ?? "")}`;
+    case "ui.datePicker": return `Set the ${target} date to ${String(s.value ?? "")}`;
+    case "ui.multiSelect": return `Select ${(s.values as unknown[] | undefined)?.join(", ") ?? ""} in the ${target} field`;
+    case "ui.setChecked": return `${s.checked ? "Check" : "Uncheck"} the ${target}`;
+    case "ui.assertChecked": return `Check the ${target} is ${s.checked ? "checked" : "unchecked"}`;
+    case "ui.selectRadio": return `Select the ${String(s.value ?? "")} option`;
+    case "ui.hover": return `Hover over ${String(s.label ?? "")}`;
+    case "ui.keyboard": return `Press the ${String(s.key ?? "")} key`;
+    case "ui.scrollTo": return `Scroll to ${target}`;
+    case "ui.waitForText": return `Wait for the text "${String(s.text ?? "")}"`;
+    case "ui.waitForElement": case "ui.waitFor": return `Wait for ${target}`;
+    case "ui.assertVisible": return `Check ${target} is visible`;
+    case "ui.assertHidden": return `Check ${target} is hidden`;
+    case "ui.getText": return `Read ${target} into {${String(s.outputVariable ?? "")}}`;
+    case "ui.doubleClick": return `Double-click ${String(s.label ?? "")}`;
+    case "ui.rightClick": return `Right-click ${String(s.label ?? "")}`;
+    case "ui.clearField": return `Clear the ${target} field`;
+    case "ui.typeText": return `Type ${String(s.value ?? "")} into the ${target} field`;
+    case "ui.selectTab": return `Open the ${String(s.label ?? "")} tab`;
+    case "ui.assertText": return `Check the text "${String(s.text ?? "")}" is shown`;
+    case "ui.assertUrl": return `Check the page URL contains ${String(s.contains ?? s.equals ?? "")}`;
+    case "ui.refreshPage": return "Refresh the page";
+    case "ui.goBack": return "Go back to the previous page";
+    case "api.upsert": return `Upsert ${String(s.object ?? "record")} via API`;
+    case "api.composite": return "Run composite API requests";
+    case "api.toolingQuery": return "Run Tooling API query";
+    case "api.metadataDeployCheck": return "Check metadata deployment";
+    case "api.search": return "Search records (SOSL)";
+    case "api.describe": return `Describe ${String(s.object ?? "")} via API`;
+    case "api.limits": return "Check org API limits";
+    case "api.cloneRecord": return `Clone ${String(s.object ?? "record")} via API`;
+    case "api.read": return `Read ${String(s.object ?? "record")} via API`;
+    case "salesforce.globalSearch": return `Search Salesforce for ${String(s.searchText ?? "")}`;
+    case "salesforce.openApp": return `Open the ${String(s.appName ?? "")} app`;
+    case "salesforce.apex": return `Run Apex ${String(s.className ?? "")}`;
+    case "data.randomString": return `Generate a random string into {${String(s.variable ?? "")}}`;
+    case "data.randomNumber": return `Generate a random number into {${String(s.variable ?? "")}}`;
+    case "data.randomDate": return `Generate a random date into {${String(s.variable ?? "")}}`;
+    case "data.transform": return `Transform value (${String(s.operation ?? "")}) into {${String(s.variable ?? "")}}`;
+    case "data.today": return `Set {${String(s.variable ?? "")}} to today's date`;
+    case "data.uuid": return `Generate a unique id into {${String(s.variable ?? "")}}`;
+    case "data.increment": return `Add ${String(s.by ?? 1)} to {${String(s.variable ?? "")}}`;
+    case "data.setVariableFromSoql": return `Set {${String(s.variable ?? "")}} from SOQL`;
+    case "data.joinList": return `Join {${String(s.sourceVariable ?? "")}} into {${String(s.variable ?? "")}}`;
+    case "data.splitText": return `Split text into {${String(s.variable ?? "")}}`;
+    case "data.databaseQuery": return `Query database ${String(s.connection ?? "")}`;
+    case "assert.contains": return `Check ${String(s.actual ?? "")} contains ${String(s.contains ?? "")}`;
+    case "assert.notContains": return `Check ${String(s.actual ?? "")} does not contain ${String(s.contains ?? "")}`;
+    case "assert.notEquals": return `Check ${String(s.actual ?? "")} does not equal ${String(s.notEquals ?? "")}`;
+    case "assert.greaterThan": return `Check ${String(s.actual ?? "")} is greater than ${String(s.expected ?? "")}`;
+    case "assert.lessThan": return `Check ${String(s.actual ?? "")} is less than ${String(s.expected ?? "")}`;
+    case "assert.matches": return `Check ${String(s.actual ?? "")} matches ${String(s.pattern ?? "")}`;
+    case "assert.empty": return `Check ${String(s.actual ?? "")} is empty`;
+    case "assert.notEmpty": return `Check ${String(s.actual ?? "")} is not empty`;
+    case "utility.wait": return `Wait ${String(s.durationMs ?? 0)} ms`;
+    case "utility.customJs": return "Run custom JavaScript step";
+    case "control.repeat": return `Repeat ${String(s.times ?? 0)} times`;
+    case "control.tryCatch": return "Try steps, with recovery steps on failure";
+    default: return undefined;
   }
 }
 
@@ -191,6 +280,8 @@ interface Context {
   now: () => number;
   aborted: boolean;
   depth: number;
+  /** Linked-test chain (setup / teardown / Call Test) for cycle detection. */
+  callStack: string[];
   lastApiResult?: Record<string, unknown>;
 }
 
@@ -216,9 +307,87 @@ function checkAssertions(
   }
 }
 
+
+function notSupported(stepType: string, capability: string): Error {
+  return new Error(
+    `Step "${stepType}" cannot run with the connected driver, which does not provide ${capability}. ` +
+      "Connect through the CLI or desktop app with a Salesforce connection, or remove the step; it was not skipped silently.",
+  );
+}
+
+/**
+ * Resolve a page-object reference on a step into concrete locator hints.
+ * Metadata (object + field) already on the step always wins; the page
+ * object only fills gaps (label, selector, frame) as a fallback.
+ */
+function resolvePageObjectReference<T extends Record<string, unknown>>(step: T, ctx: Context): T {
+  const pageObjectName = step.pageObject as string | undefined;
+  const fieldName = step.pageObjectField as string | undefined;
+  if (!pageObjectName && !fieldName) return step;
+  if (!pageObjectName || !fieldName) {
+    throw new Error("A page object reference needs both pageObject (screen name) and pageObjectField (field name).");
+  }
+  const configured = ctx.options.pageObjects;
+  const list = Array.isArray(configured) ? configured : configured?.pageObjects ?? [];
+  if (list.length === 0) {
+    throw new Error(
+      `Step references page object "${pageObjectName}" field "${fieldName}", but no page objects are loaded for this run. ` +
+        "Add a page-objects.json file to the project or remove the reference.",
+    );
+  }
+  const pageObject = list.find((entry) => entry.name === pageObjectName);
+  if (!pageObject) {
+    throw new Error(
+      `Page object "${pageObjectName}" was not found. Available page objects: ${list.map((e) => e.name).join(", ")}.`,
+    );
+  }
+  const field = pageObject.fields.find(
+    (entry) => entry.name === fieldName || entry.label === fieldName || entry.field === fieldName,
+  );
+  if (!field) {
+    throw new Error(
+      `Page object "${pageObjectName}" has no field "${fieldName}". Available fields: ${pageObject.fields.map((f) => f.name).join(", ") || "(none)"}.`,
+    );
+  }
+  return {
+    ...step,
+    object: step.object ?? field.object ?? pageObject.object,
+    field: step.field ?? field.field,
+    label: step.label ?? field.label,
+    fieldLabel: step.fieldLabel ?? field.label,
+    selector: step.selector ?? field.selector,
+    frame: step.frame ?? field.frame,
+  };
+}
+
+async function performUi(ctx: Context, step: Record<string, unknown>, action: string): Promise<UiActionResult> {
+  if (!ctx.drivers.ui.performUiAction) throw notSupported(String(step.type), `UI action "${action}"`);
+  return (await ctx.drivers.ui.performUiAction({ ...step, action })) ?? {};
+}
+
+function requireParam(step: Record<string, unknown>, name: string): unknown {
+  const value = step[name];
+  if (value === undefined || value === "") {
+    throw new Error(`Step "${String(step.type)}" needs a "${name}" value. Fill it in the step editor and run again.`);
+  }
+  return value;
+}
+
+function isoDate(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function parseIsoDate(value: string, what: string): Date {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(date.getTime()) || isoDate(date) !== value) {
+    throw new Error(`${what} "${value}" is not a valid date. Use YYYY-MM-DD, for example 2027-01-31.`);
+  }
+  return date;
+}
+
 async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, string> | undefined> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const s: any = interpolateStep(step, ctx.variables);
+  const s: any = resolvePageObjectReference(interpolateStep(step, ctx.variables) as Record<string, unknown>, ctx);
   switch (s.type) {
     case "salesforce.connect":
       await ctx.drivers.ui.connect?.(s.connection);
@@ -232,9 +401,15 @@ async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, str
     case "ui.screen":
       await ctx.drivers.ui.navigateScreen?.(s as never, stringVariables(ctx));
       return undefined;
-    case "ui.setField": case "ui.select": case "ui.lookup":
+    case "ui.setField": case "ui.select":
       await ctx.drivers.ui.setField({ ...s, type: "ui.setField", label: s.label ?? s.fieldLabel } as never);
       return undefined;
+    case "ui.lookup": {
+      requireParam(s, "value");
+      if (ctx.drivers.ui.lookup) await ctx.drivers.ui.lookup(s as never);
+      else await performUi(ctx, s, "lookup");
+      return undefined;
+    }
     case "ui.click":
       await ctx.drivers.ui.click(s as never);
       return undefined;
@@ -373,6 +548,447 @@ async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, str
       throw new Error(String(s.message ?? "Test failed by a Fail step."));
     case "control.break":
       throw new BreakSignal();
+    // ---- Extended UI steps: dispatched to the driver's performUiAction.
+    case "ui.relatedListAction": case "ui.listViewSelect": case "ui.listViewSearch":
+    case "ui.tableRowClick": case "ui.frameSwitch": case "ui.dragDrop":
+    case "ui.fileUpload": case "ui.datePicker": case "ui.multiSelect":
+    case "ui.setChecked": case "ui.selectRadio": case "ui.hover":
+    case "ui.keyboard": case "ui.scrollTo": case "ui.doubleClick":
+    case "ui.rightClick": case "ui.clearField": case "ui.typeText":
+    case "ui.selectTab": case "ui.refreshPage": case "ui.goBack":
+    case "salesforce.globalSearch": case "salesforce.openApp": {
+      const action = String(s.type).replace(/^(ui|salesforce)\./, "");
+      // relatedListAction carries its click label in `action`; keep both.
+      await performUi(ctx, { ...s, clickAction: s.action }, action);
+      return undefined;
+    }
+    case "ui.relatedListAssertRow": case "ui.tableRowAssert": {
+      const result = await performUi(ctx, s, String(s.type).replace(/^ui\./, ""));
+      const shouldExist = s.shouldExist !== false;
+      const found = result.visible === true || (result.text ?? "").includes(String(s.rowText));
+      if (shouldExist && !found) {
+        throw new Error(
+          s.type === "ui.relatedListAssertRow"
+            ? `Expected row "${s.rowText}" in the ${s.relatedList} related list but it was not found.${result.text ? ` Visible rows: ${result.text.slice(0, 300)}` : ""}`
+            : `Expected a table row containing "${s.rowText}" but none was found.${result.text ? ` Visible rows: ${result.text.slice(0, 300)}` : ""}`,
+        );
+      }
+      if (!shouldExist && found) {
+        throw new Error(`Expected no row containing "${s.rowText}" but one is shown.`);
+      }
+      if (s.contains !== undefined && !(result.text ?? "").includes(String(s.contains))) {
+        throw new Error(`Expected the row "${s.rowText}" to contain "${s.contains}" but found "${result.text ?? ""}".`);
+      }
+      if (s.expected !== undefined && String(result.value ?? result.text ?? "").trim() !== String(s.expected).trim()) {
+        throw new Error(`Expected ${s.column ?? "the cell"} in row "${s.rowText}" to equal "${s.expected}" but found "${result.value ?? result.text ?? ""}".`);
+      }
+      return undefined;
+    }
+    case "ui.waitForText": case "ui.waitForElement": case "ui.waitFor": {
+      const action = s.type === "ui.waitForText" || (s.type === "ui.waitFor" && s.label && !s.field)
+        ? "waitForText" : "waitForElement";
+      const request = { ...s, text: s.text ?? s.label };
+      if (ctx.drivers.ui.performUiAction) {
+        await performUi(ctx, request, action);
+        return undefined;
+      }
+      // Fallback for simple drivers: poll readField until the timeout.
+      const timeoutMs = Number(s.timeoutMs ?? 15000);
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        try {
+          await ctx.drivers.ui.readField({ type: "ui.assert", object: s.object, field: s.field, label: s.label ?? s.fieldLabel ?? s.text, expected: "" } as never);
+          return undefined;
+        } catch {
+          if (Date.now() >= deadline) {
+            throw new Error(`Timed out after ${timeoutMs} ms waiting for ${s.text ?? s.label ?? s.field ?? "the element"} to appear.`);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      }
+    }
+    case "ui.assertVisible": case "ui.assertHidden": {
+      const result = await performUi(ctx, s, s.type === "ui.assertVisible" ? "assertVisible" : "assertHidden");
+      const target = s.label ?? s.fieldLabel ?? s.field ?? "The element";
+      if (s.type === "ui.assertVisible" && result.visible !== true) {
+        throw new Error(`Expected ${target} to be visible but it was not found on the page.`);
+      }
+      if (s.type === "ui.assertHidden" && result.visible === true) {
+        throw new Error(`Expected ${target} to be hidden but it is visible.`);
+      }
+      return undefined;
+    }
+    case "ui.assertChecked": {
+      const result = await performUi(ctx, s, "assertChecked");
+      if (result.checked === undefined) {
+        throw new Error(`Could not read the checked state of ${s.label ?? s.fieldLabel ?? s.field ?? "the checkbox"}.`);
+      }
+      if (result.checked !== Boolean(s.checked)) {
+        throw new Error(`Expected ${s.label ?? s.fieldLabel ?? s.field ?? "the checkbox"} to be ${s.checked ? "checked" : "unchecked"} but it is ${result.checked ? "checked" : "unchecked"}.`);
+      }
+      return undefined;
+    }
+    case "ui.assertText": {
+      const result = await performUi(ctx, s, "assertText");
+      const found = result.visible === true || (result.text ?? "").includes(String(s.text));
+      if (s.shouldExist === false && found) throw new Error(`Expected the text "${s.text}" not to be shown, but it is on the page.`);
+      if (s.shouldExist !== false && !found) throw new Error(`Expected the text "${s.text}" to be shown but it was not found on the page.`);
+      return undefined;
+    }
+    case "ui.assertUrl": {
+      if (s.contains === undefined && s.equals === undefined) {
+        throw new Error('Step "ui.assertUrl" needs either "contains" or "equals".');
+      }
+      const result = await performUi(ctx, s, "assertUrl");
+      const url = result.url ?? result.text ?? "";
+      if (s.equals !== undefined && url !== String(s.equals)) {
+        throw new Error(`Expected the page URL to equal "${s.equals}" but found "${url}".`);
+      }
+      if (s.contains !== undefined && !url.includes(String(s.contains))) {
+        throw new Error(`Expected the page URL to contain "${s.contains}" but found "${url}".`);
+      }
+      return undefined;
+    }
+    case "ui.getText": {
+      requireParam(s, "outputVariable");
+      const result = await performUi(ctx, s, "getText");
+      const text = result.text ?? result.value ?? "";
+      ctx.variables[s.outputVariable] = text;
+      return { [s.outputVariable]: text };
+    }
+    // ---- Extended API steps.
+    case "api.read": {
+      if (!ctx.drivers.api.read) throw notSupported(s.type, "reading a record by id");
+      const record = await ctx.drivers.api.read(s.object, s.recordId ?? s.id, s.fields);
+      ctx.lastApiResult = record;
+      checkAssertions(s.assert ?? [], record, `the ${s.object} record`);
+      return applyOutput(record, s.output, ctx, "API read");
+    }
+    case "api.upsert": {
+      if (!ctx.drivers.api.upsert) throw notSupported(s.type, "upsert by external id");
+      const record = await ctx.drivers.api.upsert(s.object, s.externalIdField, s.fields ?? {});
+      ctx.lastApiResult = record;
+      return applyOutput(record, s.output, ctx, "API upsert");
+    }
+    case "api.composite": {
+      if (!ctx.drivers.api.composite) throw notSupported(s.type, "composite API requests");
+      if (!Array.isArray(s.requests) || s.requests.length === 0) {
+        throw new Error('Step "api.composite" needs at least one request with method and url.');
+      }
+      const record = await ctx.drivers.api.composite(s.requests, {
+        allOrNone: s.allOrNone === true,
+      });
+      ctx.lastApiResult = record;
+      return applyOutput(record, s.output, ctx, "Composite result");
+    }
+    case "api.toolingQuery": case "api.search": {
+      const method = s.type === "api.toolingQuery" ? ctx.drivers.api.toolingQuery : ctx.drivers.api.search;
+      if (!method) throw notSupported(s.type, s.type === "api.toolingQuery" ? "Tooling API queries" : "SOSL search");
+      const records = await method.call(ctx.drivers.api, s.query);
+      ctx.lastApiResult = records[0] ?? {};
+      checkAssertions(s.assert ?? [], records[0], `the first result (${records.length} record(s) returned)`);
+      return applyOutput(records[0] ?? {}, s.output, ctx, "Query result");
+    }
+    case "api.metadataDeployCheck": {
+      if (!ctx.drivers.api.metadataDeployCheck) throw notSupported(s.type, "metadata deployment checks");
+      const record = await ctx.drivers.api.metadataDeployCheck(s.deployId);
+      ctx.lastApiResult = record;
+      if (s.expectedStatus !== undefined) {
+        const status = record.status ?? record.Status;
+        if (String(status) !== String(s.expectedStatus)) {
+          throw new Error(`Expected metadata deployment status "${s.expectedStatus}" but found "${String(status)}".`);
+        }
+      }
+      return applyOutput(record, s.output, ctx, "Deployment check");
+    }
+    case "api.describe": {
+      if (!ctx.drivers.api.describe) throw notSupported(s.type, "object describe");
+      const record = await ctx.drivers.api.describe(s.object);
+      ctx.lastApiResult = record;
+      return applyOutput(record, s.output, ctx, "Describe result");
+    }
+    case "api.limits": {
+      if (!ctx.drivers.api.limits) throw notSupported(s.type, "org limits");
+      const record = await ctx.drivers.api.limits();
+      ctx.lastApiResult = record;
+      return applyOutput(record, s.output, ctx, "Limits result");
+    }
+    case "api.cloneRecord": {
+      if (!ctx.drivers.api.cloneRecord) throw notSupported(s.type, "record cloning");
+      const record = await ctx.drivers.api.cloneRecord(s.object, s.recordId ?? s.id, s.fields);
+      ctx.lastApiResult = record;
+      return applyOutput(record, s.output, ctx, "Clone result");
+    }
+    case "salesforce.apex": {
+      if (!ctx.drivers.api.apex) throw notSupported(s.type, "calling Apex class methods");
+      const record = await ctx.drivers.api.apex(s.className, s.method, s.parameters ?? {});
+      ctx.lastApiResult = record;
+      return applyOutput(record, s.output, ctx, "Apex result");
+    }
+    case "data.readSqlite": {
+      requireParam(s, "path");
+      requireParam(s, "outputVariable");
+      if (Boolean(s.table) === Boolean(s.query)) {
+        throw new Error(
+          'Step "data.readSqlite" needs exactly one of "table" (read every row) or "query" (a single read-only SELECT statement).',
+        );
+      }
+      const filePath = ctx.options.resolveDataPath
+        ? ctx.options.resolveDataPath(String(s.path))
+        : String(s.path);
+      const rows = await readSqliteRows(filePath, {
+        table: s.table ? String(s.table) : undefined,
+        query: s.query ? String(s.query) : undefined,
+      });
+      ctx.variables[s.outputVariable] = rows;
+      return { [s.outputVariable]: `${rows.length} row(s)` };
+    }
+    case "data.databaseQuery": {
+      requireParam(s, "connection");
+      requireParam(s, "query");
+      requireParam(s, "outputVariable");
+      if (ctx.drivers.api.databaseQuery) {
+        const value = await ctx.drivers.api.databaseQuery(s.connection, s.query);
+        ctx.variables[s.outputVariable] = value;
+        return { [s.outputVariable]: Array.isArray(value) ? `${value.length} row(s)` : stringify(value) };
+      }
+      // SQLite is the only supported database: the connection is the
+      // path to a local SQLite file. Anything that looks like another
+      // database fails clearly instead of being guessed at.
+      const connection = String(s.connection);
+      if (!/\.(db|sqlite|sqlite3)$/i.test(connection)) {
+        const scheme = connection.match(/^([a-z][a-z0-9+.-]*):\/\//i)?.[1];
+        const looksLike = scheme
+          ? `a ${scheme} connection string`
+          : "a database connection name";
+        throw new Error(
+          `Step "data.databaseQuery" only supports SQLite databases, but "${connection}" looks like ${looksLike}. ` +
+            "Set connection to the path of a local SQLite file (.db, .sqlite, or .sqlite3), " +
+            "or export the rows to CSV/JSON/SQLite and read that file instead. " +
+            "Other databases (PostgreSQL, MySQL, SQL Server, MongoDB, ...) are not supported.",
+        );
+      }
+      const filePath = ctx.options.resolveDataPath
+        ? ctx.options.resolveDataPath(connection)
+        : connection;
+      const rows = await readSqliteRows(filePath, { query: String(s.query) });
+      ctx.variables[s.outputVariable] = rows;
+      return { [s.outputVariable]: `${rows.length} row(s)` };
+    }
+    // ---- Data generation and transforms.
+    case "data.randomString": {
+      const length = Number(s.length ?? 8);
+      if (!Number.isInteger(length) || length < 1 || length > 200) {
+        throw new Error(`Random string length must be a whole number between 1 and 200; got ${String(s.length)}.`);
+      }
+      const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+      const random = ctx.options.random ?? Math.random;
+      let generated = "";
+      for (let i = 0; i < length; i++) generated += alphabet[Math.floor(random() * alphabet.length) % alphabet.length];
+      ctx.variables[s.variable] = `${s.prefix ?? ""}${generated}`;
+      return { [s.variable]: String(ctx.variables[s.variable]) };
+    }
+    case "data.randomNumber": {
+      const min = Number(s.min ?? 0);
+      const max = Number(s.max ?? 999999);
+      if (!Number.isFinite(min) || !Number.isFinite(max) || max < min) {
+        throw new Error(`Random number range is invalid: min ${String(s.min)} must not exceed max ${String(s.max)}.`);
+      }
+      const random = ctx.options.random ?? Math.random;
+      const value = Math.floor(min + random() * (max - min + 1));
+      ctx.variables[s.variable] = value;
+      return { [s.variable]: String(value) };
+    }
+    case "data.randomDate": {
+      const from = s.from ? parseIsoDate(String(s.from), "Random date start") : new Date(`${isoDate(new Date(ctx.now()))}T00:00:00.000Z`);
+      const to = s.to ? parseIsoDate(String(s.to), "Random date end") : new Date(from.getTime() + 30 * 86400000);
+      if (to < from) throw new Error(`Random date range is invalid: "from" ${isoDate(from)} is after "to" ${isoDate(to)}.`);
+      const random = ctx.options.random ?? Math.random;
+      const days = Math.floor((to.getTime() - from.getTime()) / 86400000);
+      const value = isoDate(new Date(from.getTime() + Math.floor(random() * (days + 1)) * 86400000));
+      ctx.variables[s.variable] = value;
+      return { [s.variable]: value };
+    }
+    case "data.transform": {
+      const input = stringify(s.value);
+      let value: string;
+      switch (s.operation) {
+        case "uppercase": value = input.toUpperCase(); break;
+        case "lowercase": value = input.toLowerCase(); break;
+        case "trim": value = input.trim(); break;
+        case "length": value = String(input.length); break;
+        case "reverse": value = [...input].reverse().join(""); break;
+        case "substring": {
+          const start = Number(s.argument ?? 0);
+          if (!Number.isInteger(start) || start < 0) throw new Error(`Substring start must be a whole number from 0; got "${String(s.argument)}".`);
+          value = input.slice(start, s.replacement !== undefined ? start + Number(s.replacement) : undefined);
+          break;
+        }
+        case "replace":
+          if (s.argument === undefined) throw new Error('Transform "replace" needs an "argument" (text to find) and a "replacement".');
+          value = input.split(String(s.argument)).join(String(s.replacement ?? ""));
+          break;
+        case "append": value = input + String(s.argument ?? ""); break;
+        case "prepend": value = String(s.argument ?? "") + input; break;
+        default:
+          throw new Error(`Unknown transform operation "${String(s.operation)}". Use uppercase, lowercase, trim, length, reverse, substring, replace, append, or prepend.`);
+      }
+      ctx.variables[s.variable] = value;
+      return { [s.variable]: value };
+    }
+    case "data.today": {
+      const offset = Number(s.offsetDays ?? 0);
+      if (!Number.isInteger(offset)) throw new Error(`offsetDays must be a whole number; got ${String(s.offsetDays)}.`);
+      const value = isoDate(new Date(ctx.now() + offset * 86400000));
+      ctx.variables[s.variable] = value;
+      return { [s.variable]: value };
+    }
+    case "data.uuid": {
+      const value = globalThis.crypto?.randomUUID
+        ? globalThis.crypto.randomUUID()
+        : `id-${ctx.now()}-${Math.floor((ctx.options.random ?? Math.random)() * 1e9)}`;
+      ctx.variables[s.variable] = value;
+      return { [s.variable]: value };
+    }
+    case "data.increment": {
+      const current = ctx.variables[s.variable];
+      if (current === undefined) throw new Error(`Variable {${s.variable}} has no value yet. Set it to a number before incrementing.`);
+      const base = Number(current);
+      const by = Number(s.by ?? 1);
+      if (!Number.isFinite(base)) throw new Error(`Variable {${s.variable}} is "${stringify(current)}", not a number, so it cannot be incremented.`);
+      if (!Number.isFinite(by)) throw new Error(`Increment amount must be a number; got ${String(s.by)}.`);
+      ctx.variables[s.variable] = base + by;
+      return { [s.variable]: String(base + by) };
+    }
+    case "data.setVariableFromSoql": {
+      const records = await ctx.drivers.api.soql(s.query);
+      if (records.length === 0) {
+        throw new Error(`SOQL returned no records, so {${s.variable}} cannot be set from field "${s.field}". Check the query: ${s.query}`);
+      }
+      const record = records[0];
+      const key = Object.keys(record).find((k) => k.toLowerCase() === String(s.field).toLowerCase());
+      if (key === undefined || record[key] == null) {
+        throw new Error(`SOQL result has no value for field "${s.field}" (fields returned: ${Object.keys(record).join(", ")}), so {${s.variable}} cannot be set.`);
+      }
+      ctx.variables[s.variable] = record[key];
+      return { [s.variable]: stringify(record[key]) };
+    }
+    case "data.joinList": {
+      const raw = ctx.variables[s.sourceVariable];
+      if (raw === undefined) throw new Error(`Variable {${s.sourceVariable}} has no value yet. An earlier step must set it.`);
+      const value = toList(raw).map((item) => stringify(item)).join(String(s.separator ?? ","));
+      ctx.variables[s.variable] = value;
+      return { [s.variable]: value };
+    }
+    case "data.splitText": {
+      const separator = String(s.separator ?? ",");
+      if (separator === "") throw new Error("Split separator must not be empty.");
+      const value = stringify(s.value).split(separator).map((part) => part.trim());
+      ctx.variables[s.variable] = value;
+      return { [s.variable]: `${value.length} item(s)` };
+    }
+    // ---- Extended assertions.
+    case "assert.contains": case "assert.notContains": {
+      const actual = stringify(s.actual);
+      const found = actual.includes(String(s.contains));
+      if (s.type === "assert.contains" && !found) {
+        throw new Error(`Expected the value to contain "${String(s.contains)}" but found "${actual}".`);
+      }
+      if (s.type === "assert.notContains" && found) {
+        throw new Error(`Expected the value not to contain "${String(s.contains)}" but found "${actual}".`);
+      }
+      return undefined;
+    }
+    case "assert.notEquals": {
+      if (stringify(s.actual) === stringify(s.notEquals)) {
+        throw new Error(`Expected the value not to equal "${stringify(s.notEquals)}" but it does.`);
+      }
+      return undefined;
+    }
+    case "assert.greaterThan": case "assert.lessThan": {
+      const actual = Number(s.actual);
+      const expected = Number(s.expected);
+      if (!Number.isFinite(actual) || !Number.isFinite(expected)) {
+        throw new Error(`Numeric assertion needs numbers; got actual "${stringify(s.actual)}" and expected "${stringify(s.expected)}".`);
+      }
+      if (s.type === "assert.greaterThan" && !(actual > expected)) {
+        throw new Error(`Expected the value to be greater than ${expected} but found ${actual}.`);
+      }
+      if (s.type === "assert.lessThan" && !(actual < expected)) {
+        throw new Error(`Expected the value to be less than ${expected} but found ${actual}.`);
+      }
+      return undefined;
+    }
+    case "assert.matches": {
+      let pattern: RegExp;
+      try { pattern = new RegExp(String(s.pattern)); }
+      catch { throw new Error(`Pattern "${String(s.pattern)}" is not a valid regular expression.`); }
+      if (!pattern.test(stringify(s.actual))) {
+        throw new Error(`Expected the value "${stringify(s.actual)}" to match pattern "${String(s.pattern)}".`);
+      }
+      return undefined;
+    }
+    case "assert.empty": case "assert.notEmpty": {
+      const empty = Array.isArray(s.actual) ? s.actual.length === 0 : stringify(s.actual).trim() === "";
+      if (s.type === "assert.empty" && !empty) {
+        throw new Error(`Expected the value to be empty but found "${stringify(s.actual)}".`);
+      }
+      if (s.type === "assert.notEmpty" && empty) {
+        throw new Error("Expected the value not to be empty but it is empty.");
+      }
+      return undefined;
+    }
+    case "utility.wait": {
+      const durationMs = Number(s.durationMs);
+      if (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > 300000) {
+        throw new Error(`Wait duration must be between 0 and 300000 ms; got ${String(s.durationMs)}.`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, durationMs));
+      return undefined;
+    }
+    case "utility.customJs": {
+      const timeoutMs = Number(s.timeoutMs ?? 5000);
+      if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) {
+        throw new Error(`Custom JavaScript timeout must be between 1 and 60000 ms; got ${String(s.timeoutMs)}.`);
+      }
+      const logs: string[] = [];
+      const sandbox: Record<string, unknown> = {
+        variables: { ...ctx.variables },
+        log: (...args: unknown[]) => logs.push(args.map((a) => stringify(a)).join(" ")),
+      };
+      let result: unknown;
+      try {
+        result = new Script(`"use strict"; (async () => {\n${String(s.code)}\n})()`, { filename: "custom-step.js" })
+          .runInNewContext(sandbox, { timeout: timeoutMs });
+        if (result && typeof (result as { then?: unknown }).then === "function") {
+          result = await Promise.race([
+            result as Promise<unknown>,
+            new Promise((_, reject) => setTimeout(
+              () => reject(new Error(`Custom JavaScript step timed out after ${timeoutMs} ms.`)), timeoutMs)),
+          ]);
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          /timed out/i.test(message)
+            ? `Custom JavaScript step timed out after ${timeoutMs} ms. Shorten the code or raise timeoutMs.`
+            : `Custom JavaScript step failed: ${message}`,
+        );
+      }
+      const output: Record<string, string> = {};
+      if (logs.length) output.log = logs.join(" | ");
+      const record = result && typeof result === "object" && !Array.isArray(result)
+        ? result as Record<string, unknown>
+        : { result };
+      for (const [key, variable] of Object.entries((s.output ?? {}) as Record<string, string>)) {
+        if (!(key in record)) {
+          throw new Error(`Custom JavaScript did not return "${key}", so {${variable}} cannot be set. Return an object like { ${key}: value }.`);
+        }
+        ctx.variables[variable] = record[key];
+        output[variable] = stringify(record[key]);
+      }
+      return Object.keys(output).length ? output : undefined;
+    }
     default:
       throw new Error(`Unknown step type "${s.type}". Check the step palette for supported types.`);
   }
@@ -416,6 +1032,235 @@ async function runChildren(children: Step[], path: string, ctx: Context): Promis
     }
   }
   return { ok };
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Linked tests: setup, teardown, and Call Test                        */
+/* ------------------------------------------------------------------ */
+
+function pushResult(ctx: Context, result: StepResult): void {
+  ctx.results.push(result);
+  ctx.options.onStepResult?.(result);
+}
+
+function cycleMessage(ctx: Context, reference: string): string {
+  return (
+    `Linked tests form a cycle: ${[...ctx.callStack, reference].join(" -> ")}. ` +
+    "A test cannot run itself through setup, teardown, or a Call Test step. " +
+    "Remove one of the links in the chain."
+  );
+}
+
+/**
+ * Check caller-supplied inputs against a test's callable declaration.
+ * Returns the default values to apply; throws a plain-language error
+ * for unknown or missing required inputs. Tests without a callable
+ * declaration accept any inputs, as before.
+ */
+function callableDefaults(
+  called: TestCase,
+  supplied: Variables,
+  satisfiedBy: Variables,
+): Variables {
+  const defaults: Variables = {};
+  const declared = called.callable?.inputs ?? [];
+  if (called.callable) {
+    const declaredNames = declared.map((input) => input.name);
+    for (const name of Object.keys(supplied)) {
+      if (!declaredNames.includes(name)) {
+        throw new Error(
+          `Test "${called.name}" does not declare an input named "${name}". ` +
+            (declaredNames.length
+              ? `Declared inputs: ${declaredNames.join(", ")}.`
+              : "It declares no inputs."),
+        );
+      }
+    }
+  }
+  const missing: string[] = [];
+  for (const input of declared) {
+    if (input.name in supplied || input.name in satisfiedBy) continue;
+    if (input.defaultValue !== undefined) defaults[input.name] = input.defaultValue;
+    else missing.push(input.name);
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `Test "${called.name}" needs input${missing.length > 1 ? "s" : ""} ` +
+        `${missing.map((name) => `{${name}}`).join(", ")}: pass ${missing.length > 1 ? "them" : "it"} ` +
+        "from the calling test or give the input a default value.",
+    );
+  }
+  return defaults;
+}
+
+/**
+ * Run a setup or teardown test in the caller's variable scope, so
+ * values setup creates are available to the main steps and teardown
+ * can clean them up by variable. Returns false (with a failed result
+ * explaining why) when the linked test cannot load, forms a cycle,
+ * or any of its steps fail; the caller decides what that means
+ * (setup failure skips the main steps, teardown always runs).
+ */
+async function runLinkedTest(
+  reference: string,
+  kind: "setup" | "teardown",
+  ctx: Context,
+  path: string,
+): Promise<boolean> {
+  const label = kind === "setup" ? "Setup" : "Teardown";
+  const fail = (message: string): boolean => {
+    pushResult(ctx, {
+      stepId: path,
+      path,
+      type: `test.${kind}`,
+      label: `${label} test: ${reference}`,
+      status: "failed",
+      durationMs: 0,
+      error: message,
+      explanation:
+        kind === "setup"
+          ? `${message} The main test steps were skipped; teardown still runs.`
+          : message,
+    });
+    return false;
+  };
+
+  let name = reference;
+  try {
+    name = interpolate(reference, ctx.variables);
+  } catch (error) {
+    return fail(
+      `${label} test reference "${reference}" could not be resolved: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (ctx.callStack.includes(name)) return fail(cycleMessage(ctx, name));
+  if (ctx.depth >= 10) {
+    return fail(
+      `${label} test "${name}" is nested more than 10 linked tests deep. Check for tests that link to each other in a loop.`,
+    );
+  }
+  if (!ctx.options.loadTest) {
+    return fail(
+      `No test loader is configured, so ${kind} test "${name}" cannot be loaded. ` +
+        "Run through the CLI or desktop app, which load linked tests from the project.",
+    );
+  }
+  let linked: TestCase;
+  try {
+    linked = await ctx.options.loadTest(name);
+  } catch (error) {
+    return fail(
+      `${label} test "${name}" could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (ctx.callStack.includes(linked.name)) {
+    return fail(cycleMessage(ctx, linked.name));
+  }
+
+  const header: StepResult = {
+    stepId: path,
+    path,
+    type: `test.${kind}`,
+    label: `${label} test: ${linked.name}`,
+    status: "passed",
+    durationMs: 0,
+  };
+  pushResult(ctx, header);
+
+  // The linked test's own variables and callable defaults fill gaps;
+  // values already set by the caller win.
+  for (const [key, value] of Object.entries(linked.variables ?? {})) {
+    if (!(key in ctx.variables)) ctx.variables[key] = value;
+  }
+  try {
+    const defaults = callableDefaults(linked, {}, ctx.variables);
+    for (const [key, value] of Object.entries(defaults)) {
+      if (!(key in ctx.variables)) ctx.variables[key] = value;
+    }
+  } catch (error) {
+    header.status = "failed";
+    header.error = error instanceof Error ? error.message : String(error);
+    header.explanation =
+      kind === "setup"
+        ? `${header.error} The main test steps were skipped; teardown still runs.`
+        : header.error;
+    return false;
+  }
+
+  const childCtx: Context = {
+    ...ctx,
+    depth: ctx.depth + 1,
+    aborted: false,
+    callStack: [...ctx.callStack, name, ...(linked.name === name ? [] : [linked.name])],
+  };
+  const ok = await runLifecycle(linked, childCtx, `${path}.`);
+  ctx.lastApiResult = childCtx.lastApiResult;
+  if (!ok) {
+    header.status = "failed";
+    header.error = `${label} test "${linked.name}" failed. See its steps below.`;
+    header.explanation =
+      kind === "setup"
+        ? `${header.error} The main test steps were skipped; teardown still runs.`
+        : header.error;
+  }
+  return ok;
+}
+
+/**
+ * Run one test with its setup and teardown: setup first (failure
+ * skips the main steps), main steps, then teardown always — finally
+ * semantics, even when setup or the main steps fail or the run is
+ * aborted at a pause.
+ */
+async function runLifecycle(
+  test: TestCase,
+  ctx: Context,
+  pathPrefix: string,
+): Promise<boolean> {
+  let setupOk = true;
+  if (test.setupTest) {
+    setupOk = await runLinkedTest(
+      test.setupTest,
+      "setup",
+      ctx,
+      `${pathPrefix}setup`,
+    );
+  }
+
+  let mainOk = true;
+  if (setupOk) {
+    for (let i = 0; i < test.steps.length; i++) {
+      const outcome = await runStep(test.steps[i], `${pathPrefix}${i + 1}`, ctx);
+      if (!outcome.ok) mainOk = false;
+    }
+  } else {
+    mainOk = false;
+    test.steps.forEach((step, i) => {
+      pushResult(ctx, {
+        stepId: step.id ?? `${pathPrefix}${i + 1}`,
+        path: `${pathPrefix}${i + 1}`,
+        type: step.type,
+        label: describeStep(step),
+        status: "skipped",
+        durationMs: 0,
+        explanation: `Skipped because the setup test "${test.setupTest}" failed. Fix setup first; teardown still runs.`,
+      });
+    });
+  }
+
+  let teardownOk = true;
+  if (test.teardownTest) {
+    // Teardown runs even when the main run was aborted.
+    ctx.aborted = false;
+    teardownOk = await runLinkedTest(
+      test.teardownTest,
+      "teardown",
+      ctx,
+      `${pathPrefix}teardown`,
+    );
+  }
+  return setupOk && mainOk && teardownOk;
 }
 
 async function runControl(step: Step, path: string, ctx: Context): Promise<StepOutcome> {
@@ -469,31 +1314,103 @@ async function runControl(step: Step, path: string, ctx: Context): Promise<StepO
       if (!ctx.options.loadTest) {
         throw new Error(`No test loader is configured, so callable test "${String(s.test)}" cannot be loaded. Run through the CLI or desktop app.`);
       }
+      const reference = interpolate(String(s.test), ctx.variables);
+      if (ctx.callStack.includes(reference)) throw new Error(cycleMessage(ctx, reference));
       if (ctx.depth >= 10) throw new Error("Callable tests nested more than 10 levels deep. Check for a test that calls itself.");
-      const called = await ctx.options.loadTest(interpolate(String(s.test), ctx.variables));
+      const called = await ctx.options.loadTest(reference);
+      if (ctx.callStack.includes(called.name)) throw new Error(cycleMessage(ctx, called.name));
       const inputs: Variables = {};
       for (const [k, v] of Object.entries((s.inputs ?? {}) as Record<string, unknown>)) {
         inputs[k] = typeof v === "string" ? interpolate(v, ctx.variables) : v;
       }
+      const defaults = callableDefaults(called, inputs, {});
+      const outputMapping = (s.output ?? {}) as Record<string, string>;
+      if (called.callable) {
+        const declaredOutputs = called.callable.outputs ?? [];
+        for (const from of Object.keys(outputMapping)) {
+          if (!declaredOutputs.includes(from)) {
+            throw new Error(
+              `Test "${called.name}" does not declare an output named "${from}". ` +
+                (declaredOutputs.length
+                  ? `Declared outputs: ${declaredOutputs.join(", ")}.`
+                  : "It declares no outputs."),
+            );
+          }
+        }
+      }
       const childCtx: Context = {
         ...ctx,
-        variables: { ...(called.variables ?? {}), ...inputs },
+        variables: { ...(called.variables ?? {}), ...defaults, ...inputs },
         depth: ctx.depth + 1,
         aborted: false,
+        callStack: [...ctx.callStack, reference, ...(called.name === reference ? [] : [called.name])],
       };
-      let ok = true;
-      for (let i = 0; i < called.steps.length; i++) {
-        const outcome = await runStep(called.steps[i], `${path}.${i + 1}`, childCtx);
-        if (!outcome.ok) ok = false;
-      }
-      for (const [from, to] of Object.entries((s.output ?? {}) as Record<string, string>)) {
-        if (!(from in childCtx.variables)) {
-          throw new Error(`Called test "${called.name}" did not set {${from}}, so {${to}} cannot be set.`);
+      const ok = await runLifecycle(called, childCtx, `${path}.`);
+      ctx.lastApiResult = childCtx.lastApiResult;
+      if (ok) {
+        for (const [from, to] of Object.entries(outputMapping)) {
+          if (!(from in childCtx.variables)) {
+            throw new Error(`Called test "${called.name}" did not set {${from}}, so {${to}} cannot be set.`);
+          }
+          ctx.variables[to] = childCtx.variables[from];
         }
-        ctx.variables[to] = childCtx.variables[from];
       }
       if (childCtx.aborted) ctx.aborted = true;
       return { ok };
+    }
+
+    case "control.repeat": {
+      const times = Number(s.times);
+      if (!Number.isInteger(times) || times < 0 || times > 1000) {
+        throw new Error(`Repeat count must be a whole number between 0 and 1000; got ${String(s.times)}.`);
+      }
+      let ok = true;
+      for (let i = 0; i < times; i++) {
+        const outcome = await runChildren(s.children ?? [], `${path}.${i + 1}`, ctx);
+        if (!outcome.ok) ok = false;
+        if (outcome.broke || ctx.aborted) break;
+      }
+      return { ok };
+    }
+    case "control.tryCatch": {
+      const resultsBefore = ctx.results.length;
+      const originalOptions = ctx.options;
+      ctx.options = { ...originalOptions, skipOnError: true };
+      let outcome: StepOutcome = { ok: true };
+      try {
+        const children = (s.children ?? []) as Step[];
+        for (let i = 0; i < children.length; i++) {
+          outcome = await runStep(children[i], `${path}.${i + 1}`, ctx);
+          if (!outcome.ok || outcome.broke) break;
+        }
+      } finally {
+        ctx.options = originalOptions;
+      }
+      if (outcome.ok) return outcome;
+      ctx.aborted = false;
+      if (!s.catchChildren || s.catchChildren.length === 0) return outcome;
+      const recovered = await runChildren(s.catchChildren, path, ctx);
+      if (recovered.ok) {
+        // The failure was handled: keep it visible in the report as a
+        // skipped (recovered) step instead of failing the whole run.
+        for (let i = resultsBefore; i < ctx.results.length; i++) {
+          const result = ctx.results[i];
+          if (result.status === "failed") {
+            result.status = "skipped";
+            result.explanation = `Recovered by the Try / Recover steps. Original failure: ${result.error ?? ""}`;
+          }
+        }
+      }
+      return recovered;
+    }
+    case "ui.frameSwitch": {
+      const interpolated = interpolateStep(step, ctx.variables) as Record<string, unknown>;
+      await performUi(ctx, interpolated, "frameSwitch");
+      try {
+        return await runChildren(s.children ?? [], path, ctx);
+      } finally {
+        await performUi(ctx, { type: "ui.frameSwitch", frame: "main" }, "frameSwitch").catch(() => undefined);
+      }
     }
     default:
       return { ok: true };
@@ -502,7 +1419,8 @@ async function runControl(step: Step, path: string, ctx: Context): Promise<StepO
 
 const CONTROL_TYPES = new Set([
   "control.if", "control.forEach", "control.while", "control.switch",
-  "control.group", "test.call",
+  "control.group", "test.call", "control.repeat", "control.tryCatch",
+  "ui.frameSwitch",
 ]);
 
 async function runStep(step: Step, path: string, ctx: Context): Promise<StepOutcome> {
@@ -535,7 +1453,7 @@ async function runStep(step: Step, path: string, ctx: Context): Promise<StepOutc
 
   try {
     let outcome: StepOutcome = { ok: true };
-    if (CONTROL_TYPES.has(step.type)) {
+    if (CONTROL_TYPES.has(step.type) && (step.type !== "ui.frameSwitch" || (step.children?.length ?? 0) > 0)) {
       push({ stepId, path, type: step.type, label, status: "passed", durationMs: 0 });
       outcome = await runControl(step, path, ctx);
       return outcome;
@@ -586,10 +1504,9 @@ export async function runTestCase(
     drivers, options,
     variables: { ...(test.variables ?? {}), ...(options.initialVariables ?? {}) },
     results: [], now, aborted: false, depth: 0,
+    callStack: [test.name],
   };
-  for (let i = 0; i < test.steps.length; i++) {
-    await runStep(test.steps[i], String(i + 1), ctx);
-  }
+  await runLifecycle(test, ctx, "");
   const finishedMs = now();
   const summary = {
     total: ctx.results.length,

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CloudRunner, runCloudJobs, cloudReportToText } from "../src/index.js";
+import { CloudRunner, runCloudJobs, cloudReportToText, cloudReportToJUnitXml } from "../src/index.js";
 import type { Drivers, TestCase } from "@orgsaathi/runner";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -124,4 +124,19 @@ test("cancel reports queued jobs as cancelled", async () => {
   assert.equal(report.summary.total, 3);
   assert.equal(report.summary.cancelled, 2);
   assert.equal(report.summary.passed, 1);
+});
+
+test("cloudReportToJUnitXml marks flaky and keeps cancelled jobs visible", async () => {
+  let attempts = 0;
+  const report = await runCloudJobs(
+    [{ test: makeTest("Flaky One"), retries: 1 }],
+    {
+      concurrency: 1,
+      createDrivers: () => fakeDrivers({ failNames: ++attempts === 1 ? new Set(['Lead']) : new Set() }),
+    },
+  );
+  const xml = cloudReportToJUnitXml(report);
+  assert.match(xml, /<testsuites name="OrgSaathi Cloud Runner"/);
+  assert.match(xml, /<property name="flaky" value="true"\/>/);
+  assert.match(xml, /<property name="attempts" value="2"\/>/);
 });

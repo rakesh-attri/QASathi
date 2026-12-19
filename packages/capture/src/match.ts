@@ -1,5 +1,7 @@
 import type {
   ElementSnapshot,
+  PageObjectFileLike,
+  PageObjectLike,
   FieldCandidate,
   FieldResolution,
   MetadataField,
@@ -34,7 +36,12 @@ function typeCompatible(snapshot: ElementSnapshot, field: MetadataField): boolea
   const input = (snapshot.inputType ?? "").toLowerCase();
   const role = (snapshot.role ?? "").toLowerCase();
   if (role === "combobox" || input === "select") {
-    return t === "picklist" || t === "multipicklist" || t === "combobox";
+    // Reference fields render as search comboboxes in Lightning.
+    return t === "picklist" || t === "multipicklist" || t === "combobox" || t === "reference";
+  }
+  if (t === "reference") {
+    // Lookup inputs are text-like search boxes, often with a Search placeholder.
+    return input === "" || input === "text" || input === "search" || role === "textbox";
   }
   if (input === "checkbox" || role === "checkbox") return t === "boolean";
   if (input === "date") return t === "date" || t === "datetime";
@@ -117,13 +124,70 @@ function ambiguous(hits: Hit[], reason: string): FieldResolution {
   };
 }
 
+
+/**
+ * Page-object fallback: a previously captured field with the same label
+ * (or name) identifies the element when metadata cannot. Metadata always
+ * wins first; this only runs on ambiguous/unresolved metadata results.
+ */
+function pageObjectFallback(
+  snapshot: ElementSnapshot,
+  label: string,
+  pageObjects: PageObjectLike[] | PageObjectFileLike | undefined,
+): FieldResolution | undefined {
+  if (!pageObjects) return undefined;
+  const list = Array.isArray(pageObjects) ? pageObjects : pageObjects.pageObjects;
+  const want = normalizeLabel(label);
+  const screen = snapshot.pageContext.screen;
+  const objectName = snapshot.pageContext.objectApiName;
+  const matches: Array<{ pageObject: PageObjectLike; field: PageObjectLike["fields"][number] }> = [];
+  for (const pageObject of list) {
+    for (const field of pageObject.fields) {
+      if (normalizeLabel(field.label) === want || normalizeLabel(field.name) === want) {
+        matches.push({ pageObject, field });
+      }
+    }
+  }
+  if (matches.length === 0) return undefined;
+  // Prefer the page object for this screen/object when several match.
+  const preferred = matches.filter(
+    (m) => (screen && m.pageObject.name.toLowerCase().includes(screen.toLowerCase())) ||
+      (objectName && (m.pageObject.object === objectName || m.field.object === objectName)),
+  );
+  const chosen = preferred.length === 1 ? preferred[0] : matches.length === 1 ? matches[0] : undefined;
+  if (!chosen) return undefined;
+  const { pageObject, field } = chosen;
+  const metadataBacked = Boolean(field.object && field.field);
+  return {
+    status: "resolved",
+    object: field.object ?? pageObject.object,
+    fieldApiName: field.field,
+    fieldType: field.kind,
+    confidence: metadataBacked ? 0.9 : 0.75,
+    method: "page-object",
+    candidates: field.object && field.field
+      ? [{ object: field.object, fieldApiName: field.field, label: field.label, type: field.kind ?? "string", confidence: 0.9, reason: `Saved page object "${pageObject.name}" field "${field.name}".` }]
+      : [],
+    reason: `Label "${label}" matches saved page object "${pageObject.name}" field "${field.name}".`,
+    needsRepair: !metadataBacked,
+    pageObject: pageObject.name,
+    pageObjectField: field.name,
+    selector: field.selector,
+    frame: field.frame,
+  };
+}
+
 /**
  * Resolve a captured element to {object, fieldApiName} using the
  * fallback ladder: label match inside the page-object context first,
  * then a globally unique label match, then an API-name-like label.
  * Ambiguity returns candidates; it never guesses silently.
  */
-export function resolveField(snapshot: ElementSnapshot, metadata: OrgMetadata): FieldResolution {
+export function resolveField(
+  snapshot: ElementSnapshot,
+  metadata: OrgMetadata,
+  pageObjects?: PageObjectLike[] | PageObjectFileLike,
+): FieldResolution {
   const role = (snapshot.role ?? "").toLowerCase();
   const tag = snapshot.tagName.toLowerCase();
   if (role === "button" || role === "link" || tag === "button" || tag === "a") {
@@ -171,7 +235,7 @@ export function resolveField(snapshot: ElementSnapshot, metadata: OrgMetadata): 
       );
     }
     if (hits.length > 1) {
-      return ambiguous(
+      return pageObjectFallback(snapshot, label, pageObjects) ?? ambiguous(
         hits,
         `Label "${label}" matches ${hits.length} fields on ${contextName}; pick the right one.`,
       );
@@ -194,11 +258,14 @@ export function resolveField(snapshot: ElementSnapshot, metadata: OrgMetadata): 
     );
   }
   if (hits.length > 1) {
-    return ambiguous(
+    return pageObjectFallback(snapshot, label, pageObjects) ?? ambiguous(
       hits,
       `Label "${label}" matches fields on ${hits.length} objects and the page context did not narrow it down; pick the right one.`,
     );
   }
+
+  const fromPageObject = pageObjectFallback(snapshot, label, pageObjects);
+  if (fromPageObject) return fromPageObject;
 
   return {
     status: "unresolved",

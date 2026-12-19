@@ -1,0 +1,87 @@
+// OrgSaathi Salesforce tests on Jenkins (declarative pipeline).
+// Copy to Jenkinsfile in the repo that holds your test cases
+// (tests/*.testcase.json). Requires Node.js 22 on the agent (or the
+// NodeJS plugin tool named "node22" below) and these credentials:
+//   orgsaathi-jwt-client-id    Secret text: connected app consumer key
+//   orgsaathi-jwt-username     Secret text: pre-authorized CI user
+//   orgsaathi-jwt-private-key  Secret file: PEM private key
+//   orgsaathi-login-url        Secret text (optional): sandbox/My Domain
+// See docs/ci/README.md in the OrgSaathi repo for Salesforce setup.
+pipeline {
+    agent any
+
+    tools {
+        nodejs 'node22'
+    }
+
+    environment {
+        ORGSAATHI_CLI = 'node orgsaathi/apps/cli/dist/src/cli.js'
+        TEST_GLOB = 'tests/*.testcase.json'
+        DATA_TAG = "ci-${env.BUILD_NUMBER}"
+        ORGSAATHI_JWT_CLIENT_ID = credentials('orgsaathi-jwt-client-id')
+        ORGSAATHI_JWT_USERNAME = credentials('orgsaathi-jwt-username')
+        ORGSAATHI_JWT_PRIVATE_KEY_PATH = credentials('orgsaathi-jwt-private-key')
+        ORGSAATHI_LOGIN_URL = credentials('orgsaathi-login-url')
+    }
+
+    stages {
+        stage('Check out OrgSaathi') {
+            steps {
+                dir('orgsaathi') {
+                    git url: 'https://github.com/rakesh-attri/QASathi.git', branch: 'main'
+                }
+            }
+        }
+
+        stage('Build the OrgSaathi CLI') {
+            steps {
+                dir('orgsaathi') {
+                    sh '''
+                        npm ci
+                        npm run build --workspace=@orgsaathi/cli
+                        npx playwright install --with-deps chromium
+                    '''
+                }
+            }
+        }
+
+        stage('Generate test data') {
+            steps {
+                sh '''
+                    $ORGSAATHI_CLI data generate --object Lead --count 25 \
+                      --tag "$DATA_TAG" --seed 42 --auth jwt
+                '''
+            }
+        }
+
+        stage('Run OrgSaathi tests') {
+            steps {
+                sh '''
+                    mkdir -p reports screenshots videos
+                    status=0
+                    for test_file in $TEST_GLOB; do
+                      name="$(basename "$test_file" .testcase.json)"
+                      echo "=== $test_file ==="
+                      $ORGSAATHI_CLI run "$test_file" --auth jwt \
+                        --junit "reports/$name.xml" \
+                        --report "reports/$name.html" \
+                        --screenshots "screenshots/$name" \
+                        --video "videos/$name" || status=1
+                    done
+                    exit $status
+                '''
+            }
+        }
+    }
+
+    post {
+        always {
+            // JUnit results in the Jenkins test view.
+            junit testResults: 'reports/*.xml', allowEmptyResults: true
+            // HTML reports, screenshots, and videos for debugging.
+            archiveArtifacts artifacts: 'reports/**, screenshots/**, videos/**',
+                             allowEmptyArchive: true
+            sh '$ORGSAATHI_CLI data cleanup --tag "$DATA_TAG" --auth jwt || true'
+        }
+    }
+}

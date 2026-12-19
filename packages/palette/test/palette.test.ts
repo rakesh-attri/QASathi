@@ -9,7 +9,17 @@ import {
 
 /** Step labels promised by docs/technical-plan.md section 8. */
 const EXPECTED_LABELS: Record<string, string[]> = {
-  Control: ['If', 'For Each', 'While', 'Switch', 'Break', 'Group Steps', 'Finally'],
+  Control: [
+    'If',
+    'For Each',
+    'While',
+    'Switch',
+    'Break',
+    'Group Steps',
+    'Finally',
+    'Repeat',
+    'Try / Recover',
+  ],
   UI: [
     'On Screen',
     'Set Field',
@@ -19,6 +29,37 @@ const EXPECTED_LABELS: Record<string, string[]> = {
     'Read / Assert',
     'Wait For',
     'Screenshot',
+    'Related List Action',
+    'Related List Assert Row',
+    'Select List View',
+    'Search List View',
+    'Click Table Row',
+    'Assert Table Row',
+    'Switch Frame',
+    'Drag and Drop',
+    'Upload File',
+    'Set Date',
+    'Multi-Select Picklist',
+    'Set Checkbox / Toggle',
+    'Assert Checkbox / Toggle',
+    'Select Radio Option',
+    'Hover',
+    'Press Key',
+    'Scroll To Element',
+    'Wait For Text',
+    'Wait For Element',
+    'Assert Visible',
+    'Assert Hidden',
+    'Get Text Into Variable',
+    'Double Click',
+    'Right Click',
+    'Clear Field',
+    'Type Text',
+    'Select Tab',
+    'Assert Page Text',
+    'Assert URL',
+    'Refresh Page',
+    'Go Back',
   ],
   Salesforce: [
     'Connect',
@@ -30,16 +71,58 @@ const EXPECTED_LABELS: Record<string, string[]> = {
     'Convert Lead',
     'Run Apex',
     'Navigate',
+    'Upsert Object',
+    'Composite API Request',
+    'Tooling Query',
+    'Check Metadata Deployment',
+    'Search Records (SOSL)',
+    'Describe Object',
+    'Check API Limits',
+    'Clone Object',
+    'Global Search',
+    'Open App',
   ],
-  Data: ['Set Variable', 'Read CSV', 'Read Excel', 'Read JSON', 'Database Query'],
+  Data: [
+    'Set Variable',
+    'Read CSV',
+    'Read Excel',
+    'Read JSON',
+    'Database Query',
+    'Read SQLite',
+    'Random String',
+    'Random Number',
+    'Random Date',
+    'Transform Value',
+    'Today\'s Date',
+    'Unique Id',
+    'Increment Variable',
+    'Set Variable From SOQL',
+    'Join List',
+    'Split Text',
+  ],
   Assert: [
     'Assert Value',
     'Assert Label',
     'Assert Message',
     'Assert Count',
     'Assert API Result',
+    'Assert Contains',
+    'Assert Does Not Contain',
+    'Assert Not Equals',
+    'Assert Greater Than',
+    'Assert Less Than',
+    'Assert Matches Pattern',
+    'Assert Empty',
+    'Assert Not Empty',
   ],
-  Utility: ['Comment', 'Fail Test', 'Log', 'Custom JavaScript'],
+  Utility: [
+    'Comment',
+    'Fail Test',
+    'Log',
+    'Custom JavaScript',
+    'Wait',
+    'Call Test',
+  ],
 };
 
 describe('step palette', () => {
@@ -96,16 +179,63 @@ describe('step palette', () => {
       'control.while',
       'control.group',
       'control.finally',
+      'control.repeat',
+      'control.tryCatch',
+      'ui.frameSwitch',
     ]) {
       assert.equal(getStepType(id)?.hasChildren, true, id);
     }
   });
 
-  test('later-phase step types are marked planned, the rest available', () => {
-    assert.equal(getStepType('salesforce.apex')?.status, 'planned');
-    assert.equal(getStepType('data.databaseQuery')?.status, 'planned');
-    assert.equal(getStepType('ui.setField')?.status, 'available');
-    assert.equal(getStepType('api.soql')?.status, 'available');
+  test('every step type is available, including the API and data steps', () => {
+    for (const id of [
+      'salesforce.apex',
+      'data.databaseQuery',
+      'data.readSqlite',
+      'api.composite',
+      'api.toolingQuery',
+      'api.metadataDeployCheck',
+      'api.search',
+      'api.limits',
+      'ui.lookup',
+      'ui.setField',
+      'api.soql',
+    ]) {
+      assert.equal(getStepType(id)?.status, 'available', id);
+    }
+    assert.equal(STEP_TYPES.length, 102);
+    assert.ok(STEP_TYPES.every((definition) => definition.status === 'available'));
+  });
+
+  test('apex, composite, and SQLite parameter schemas match the engine', () => {
+    const apex = getStepType('salesforce.apex');
+    assert.equal(
+      apex?.parameters.find((parameter) => parameter.name === 'method')?.required,
+      true,
+      'salesforce.apex method is required',
+    );
+    const composite = getStepType('api.composite');
+    const requests = composite?.parameters.find(
+      (parameter) => parameter.name === 'requests',
+    );
+    assert.equal(requests?.type, 'composite-requests');
+    assert.equal(requests?.required, true);
+    const databaseQuery = getStepType('data.databaseQuery');
+    assert.match(
+      databaseQuery?.parameters.find((parameter) => parameter.name === 'connection')
+        ?.description ?? '',
+      /local SQLite database file/,
+    );
+    const readSqlite = getStepType('data.readSqlite');
+    assert.deepEqual(
+      readSqlite?.parameters.map((parameter) => [parameter.name, parameter.required]),
+      [
+        ['path', true],
+        ['outputVariable', true],
+        ['table', false],
+        ['query', false],
+      ],
+    );
   });
 
   test('lookup by id works and unknown ids return undefined', () => {

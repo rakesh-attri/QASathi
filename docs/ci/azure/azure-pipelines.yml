@@ -1,0 +1,109 @@
+# OrgSaathi Salesforce tests on Azure DevOps Pipelines.
+# Copy to azure-pipelines.yml in the repo that holds your test cases
+# (tests/*.testcase.json). Define these secret pipeline variables:
+#   ORGSAATHI_JWT_CLIENT_ID, ORGSAATHI_JWT_USERNAME,
+#   ORGSAATHI_JWT_PRIVATE_KEY (PEM contents), ORGSAATHI_LOGIN_URL (optional)
+# See docs/ci/README.md in the OrgSaathi repo for Salesforce setup.
+
+trigger:
+  - main
+
+schedules:
+  - cron: "0 2 * * *"
+    displayName: Nightly regression run
+    branches:
+      include:
+        - main
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  ORGSAATHI_CLI: node orgsaathi/apps/cli/dist/src/cli.js
+  TEST_GLOB: "tests/*.testcase.json"
+  DATA_TAG: "ci-$(Build.BuildId)"
+
+steps:
+  - checkout: self
+
+  - script: git clone --depth 1 https://github.com/rakesh-attri/QASathi.git orgsaathi
+    displayName: Check out OrgSaathi
+
+  - task: NodeTool@0
+    inputs:
+      versionSpec: "22.x"
+    displayName: Use Node.js 22
+
+  - script: |
+      cd orgsaathi
+      npm ci
+      npm run build --workspace=@orgsaathi/cli
+      npx playwright install --with-deps chromium
+    displayName: Build the OrgSaathi CLI
+
+  - script: |
+      umask 077
+      printf '%s' "$ORGSAATHI_JWT_PRIVATE_KEY" > "$(Agent.TempDirectory)/orgsaathi-ci.key"
+      echo "##vso[task.setvariable variable=ORGSAATHI_JWT_PRIVATE_KEY_PATH]$(Agent.TempDirectory)/orgsaathi-ci.key"
+    displayName: Write the JWT private key from secrets
+    env:
+      ORGSAATHI_JWT_PRIVATE_KEY: $(ORGSAATHI_JWT_PRIVATE_KEY)
+
+  - script: |
+      $ORGSAATHI_CLI data generate --object Lead --count 25 \
+        --tag "$DATA_TAG" --seed 42 --auth jwt
+    displayName: Generate tagged test data
+    env:
+      ORGSAATHI_JWT_CLIENT_ID: $(ORGSAATHI_JWT_CLIENT_ID)
+      ORGSAATHI_JWT_USERNAME: $(ORGSAATHI_JWT_USERNAME)
+      ORGSAATHI_LOGIN_URL: $(ORGSAATHI_LOGIN_URL)
+
+  - script: |
+      mkdir -p reports screenshots videos
+      status=0
+      for test_file in $TEST_GLOB; do
+        name="$(basename "$test_file" .testcase.json)"
+        echo "=== $test_file ==="
+        $ORGSAATHI_CLI run "$test_file" --auth jwt \
+          --junit "reports/$name.xml" \
+          --report "reports/$name.html" \
+          --screenshots "screenshots/$name" \
+          --video "videos/$name" || status=1
+      done
+      exit $status
+    displayName: Run OrgSaathi tests
+    env:
+      ORGSAATHI_JWT_CLIENT_ID: $(ORGSAATHI_JWT_CLIENT_ID)
+      ORGSAATHI_JWT_USERNAME: $(ORGSAATHI_JWT_USERNAME)
+      ORGSAATHI_LOGIN_URL: $(ORGSAATHI_LOGIN_URL)
+
+  - script: $ORGSAATHI_CLI data cleanup --tag "$DATA_TAG" --auth jwt
+    displayName: Clean up generated test data
+    condition: always()
+    env:
+      ORGSAATHI_JWT_CLIENT_ID: $(ORGSAATHI_JWT_CLIENT_ID)
+      ORGSAATHI_JWT_USERNAME: $(ORGSAATHI_JWT_USERNAME)
+      ORGSAATHI_LOGIN_URL: $(ORGSAATHI_LOGIN_URL)
+
+  # JUnit results in the Azure test view.
+  - task: PublishTestResults@2
+    displayName: Publish test results
+    condition: always()
+    inputs:
+      testResultsFormat: JUnit
+      testResultsFiles: "reports/*.xml"
+      failTaskOnFailedTests: true
+
+  - task: PublishPipelineArtifact@1
+    displayName: Upload reports, screenshots, and videos
+    condition: always()
+    inputs:
+      targetPath: reports
+      artifact: orgsaathi-reports
+
+  - task: PublishPipelineArtifact@1
+    displayName: Upload screenshots and videos
+    condition: always()
+    inputs:
+      targetPath: screenshots
+      artifact: orgsaathi-screenshots

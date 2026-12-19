@@ -32,9 +32,17 @@ export function parseState(raw: unknown): TestManagementState {
       throw new Error(`Test Management data is missing its ${key} list.`);
     }
   }
-  // Schedules arrived after v1 shipped; older files load with none.
-  if (candidate.schedules !== undefined && !Array.isArray(candidate.schedules)) {
-    throw new Error('Test Management data has an invalid schedules list.');
+  // Schedules, members and the audit log arrived after v1 shipped;
+  // older files load with empty lists rather than failing.
+  for (const key of ['schedules', 'members', 'auditLog'] as const) {
+    if (candidate[key] !== undefined && !Array.isArray(candidate[key])) {
+      throw new Error(`Test Management data has an invalid ${key} list.`);
+    }
   }
-  return { ...candidate, schedules: candidate.schedules ?? [] } as TestManagementState;
+  return {
+    ...candidate,
+    schedules: candidate.schedules ?? [],
+    members: candidate.members ?? [],
+    auditLog: candidate.auditLog ?? [],
+  } as TestManagementState;
 }

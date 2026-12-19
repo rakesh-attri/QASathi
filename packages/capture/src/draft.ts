@@ -3,12 +3,19 @@ import type { ElementSnapshot, FieldResolution, OrgMetadata } from "./types.js";
 export type InteractionType = "set" | "clear" | "click" | "assert";
 
 export interface DraftStep {
-  type: "ui.setField" | "ui.click" | "ui.assert";
+  type:
+    | "ui.setField" | "ui.click" | "ui.assert" | "ui.lookup" | "ui.select"
+    | "ui.multiSelect" | "ui.datePicker" | "ui.setChecked" | "ui.fileUpload";
   object?: string;
   field?: string;
   label?: string;
   value?: string;
+  values?: string[];
+  checked?: boolean;
+  path?: string;
   expected?: string;
+  pageObject?: string;
+  pageObjectField?: string;
   /** Visible fallback flag: identification needs human confirmation. */
   needsRepair?: boolean;
 }
@@ -106,18 +113,46 @@ export function buildDraftStep(
     };
     description = `Check the ${label} field equals "${step.expected}"`;
   } else {
-    step = {
-      type: "ui.setField",
+    // Metadata field type decides the step kind: reference fields become
+    // lookup steps, picklists select steps, and so on.
+    const fieldType = (resolution.fieldType ?? "").toLowerCase();
+    const inputType = (snapshot.inputType ?? "").toLowerCase();
+    const base = {
       object: resolution.object,
       field: resolution.fieldApiName,
       label: label || undefined,
-      value: interaction === "clear" ? "" : value,
+      ...(resolution.pageObject ? { pageObject: resolution.pageObject } : {}),
+      ...(resolution.pageObjectField ? { pageObjectField: resolution.pageObjectField } : {}),
       needsRepair: resolution.needsRepair || undefined,
     };
-    description =
-      interaction === "clear"
-        ? `Clear the ${label} field`
-        : `Set the ${label} field to ${value || "(empty)"}`;
+    const effectiveValue = interaction === "clear" ? "" : value;
+    if (fieldType === "reference") {
+      step = { ...base, type: "ui.lookup", value: effectiveValue };
+      description = `Set the ${label} lookup to ${effectiveValue || "(empty)"}`;
+    } else if (fieldType === "multipicklist") {
+      const values = effectiveValue ? effectiveValue.split(";").map((v) => v.trim()).filter(Boolean) : [];
+      step = { ...base, type: "ui.multiSelect", values };
+      description = `Select ${values.join(", ") || "(nothing)"} in the ${label} field`;
+    } else if (fieldType === "picklist" || fieldType === "combobox") {
+      step = { ...base, type: "ui.select", value: effectiveValue };
+      description = `Select ${effectiveValue || "(empty)"} in the ${label} field`;
+    } else if (fieldType === "boolean" || inputType === "checkbox" || (snapshot.role ?? "").toLowerCase() === "switch") {
+      const checked = /^(true|yes|checked|1)$/i.test(effectiveValue);
+      step = { ...base, type: "ui.setChecked", checked };
+      description = `${checked ? "Check" : "Uncheck"} the ${label}`;
+    } else if (fieldType === "date" || fieldType === "datetime" || inputType === "date") {
+      step = { ...base, type: "ui.datePicker", value: effectiveValue };
+      description = `Set the ${label} date to ${effectiveValue || "(empty)"}`;
+    } else if (inputType === "file") {
+      step = { ...base, type: "ui.fileUpload", path: effectiveValue };
+      description = `Upload file ${effectiveValue || "(choose a file)"} to the ${label} field`;
+    } else {
+      step = { ...base, type: "ui.setField", value: effectiveValue };
+      description =
+        interaction === "clear"
+          ? `Clear the ${label} field`
+          : `Set the ${label} field to ${value || "(empty)"}`;
+    }
   }
 
   const form: DraftFormData = {

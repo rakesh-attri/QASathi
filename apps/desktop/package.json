@@ -36,7 +36,7 @@
     "screenshot": "npm run build && xvfb-run -a electron . --no-sandbox",
     "start": "electron .",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json",
-    "pretest": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/salesforce --workspace=@orgsaathi/runner --workspace=@orgsaathi/playwright-driver && vite build && tsc -p tsconfig.main.json",
+    "pretest": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/palette --workspace=@orgsaathi/capture --workspace=@orgsaathi/salesforce --workspace=@orgsaathi/runner --workspace=@orgsaathi/playwright-driver && vite build && tsc -p tsconfig.main.json",
     "test": "node --test test/*.test.cjs",
     "package": "npm run build && electron-builder --dir",
     "dist:win": "npm run build && electron-builder --win nsis",
@@ -67,7 +67,10 @@
           ]
         }
       ],
-      "icon": "build/icon.ico"
+      "icon": "build/icon.ico",
+      "signtoolOptions": {
+        "publisherName": "OrgSaathi contributors"
+      }
     },
     "nsis": {
       "oneClick": false,
@@ -99,6 +102,15 @@
         "owner": "rakesh-attri",
         "repo": "QASathi",
         "releaseType": "release"
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "vendor",
+        "to": ".",
+        "filter": [
+          "ffmpeg/**"
+        ]
       }
     ]
   }

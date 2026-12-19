@@ -38,6 +38,10 @@ export interface StepBase {
   name?: string;
   /** Disabled steps are skipped by the Runner. */
   disabled?: boolean;
+  /** Page object (named screen) this step's field belongs to, if any. */
+  pageObject?: string;
+  /** Field name inside that page object; resolved as a locator fallback. */
+  pageObjectField?: string;
 }
 
 export interface ConnectStep extends StepBase {
@@ -65,6 +69,11 @@ export interface ConvertLeadStep extends StepBase {
 export interface ApexStep extends StepBase {
   type: 'salesforce.apex';
   className: string;
+  /**
+   * Static method to call through anonymous Apex (Tooling API).
+   * Required at run time: with no parameters the method must take no
+   * arguments; with parameters it must accept one Map<String, String>.
+   */
   method?: string;
   parameters?: FieldValues;
   output?: OutputMapping;
@@ -107,7 +116,12 @@ export interface LookupStep extends StepBase {
   object: string;
   field: string;
   fieldLabel?: string;
+  /** Record name to select from the lookup results. */
   value: ValueExpression;
+  /** Text typed into the lookup search box; defaults to `value`. */
+  searchText?: string;
+  /** How result rows are matched. Defaults to 'exact', then contains. */
+  match?: 'exact' | 'contains';
 }
 
 export interface ReadAssertStep extends StepBase {
@@ -234,9 +248,26 @@ export interface ReadDataFileStep extends StepBase {
 
 export interface DatabaseQueryStep extends StepBase {
   type: 'data.databaseQuery';
+  /**
+   * Path to a local SQLite database file (.db, .sqlite, .sqlite3).
+   * SQLite is the only supported database; other database connection
+   * strings fail with a clear error instead of being guessed at.
+   */
   connection: string;
+  /** A single read-only SELECT statement. */
   query: string;
   outputVariable: string;
+}
+
+export interface ReadSqliteStep extends StepBase {
+  type: 'data.readSqlite';
+  /** Path to a local SQLite database file (.db, .sqlite, .sqlite3). */
+  path: string;
+  outputVariable: string;
+  /** Table to read all rows from. Give exactly one of table / query. */
+  table?: string;
+  /** A single read-only SELECT statement. Give exactly one of table / query. */
+  query?: string;
 }
 
 export interface AssertValueStep extends StepBase {
@@ -301,6 +332,236 @@ export interface CustomJsStep extends StepBase {
   output?: OutputMapping;
 }
 
+
+/** Optional metadata-first field reference shared by the newer UI steps. */
+export interface FieldReference {
+  object?: string;
+  field?: string;
+  fieldLabel?: string;
+  label?: string;
+}
+
+export interface RelatedListActionStep extends StepBase {
+  type: 'ui.relatedListAction';
+  relatedList: string;
+  action: string;
+  rowText?: string;
+}
+export interface RelatedListAssertRowStep extends StepBase {
+  type: 'ui.relatedListAssertRow';
+  relatedList: string;
+  rowText: string;
+  shouldExist?: boolean;
+}
+export interface ListViewSelectStep extends StepBase {
+  type: 'ui.listViewSelect';
+  object?: string;
+  listView: string;
+}
+export interface ListViewSearchStep extends StepBase {
+  type: 'ui.listViewSearch';
+  object?: string;
+  searchText: string;
+}
+export interface TableRowClickStep extends StepBase {
+  type: 'ui.tableRowClick';
+  rowText: string;
+  tableLabel?: string;
+}
+export interface TableRowAssertStep extends StepBase {
+  type: 'ui.tableRowAssert';
+  rowText: string;
+  tableLabel?: string;
+  column?: string;
+  expected?: ValueExpression;
+  contains?: string;
+  shouldExist?: boolean;
+}
+export interface FrameSwitchStep extends StepBase {
+  type: 'ui.frameSwitch';
+  /** Frame name, title, or URL fragment; 'main' returns to the top page. */
+  frame: string;
+  children?: Step[];
+}
+export interface DragDropStep extends StepBase {
+  type: 'ui.dragDrop';
+  sourceLabel: string;
+  targetLabel: string;
+}
+export interface FileUploadStep extends StepBase, FieldReference {
+  type: 'ui.fileUpload';
+  path: string;
+}
+export interface DatePickerStep extends StepBase {
+  type: 'ui.datePicker';
+  object: string;
+  field: string;
+  fieldLabel?: string;
+  /** ISO date (YYYY-MM-DD) or datetime value. */
+  value: ValueExpression;
+}
+export interface MultiSelectStep extends StepBase {
+  type: 'ui.multiSelect';
+  object: string;
+  field: string;
+  fieldLabel?: string;
+  values: string[];
+}
+export interface SetCheckedStep extends StepBase, FieldReference {
+  type: 'ui.setChecked';
+  checked: boolean;
+}
+export interface AssertCheckedStep extends StepBase, FieldReference {
+  type: 'ui.assertChecked';
+  checked: boolean;
+}
+export interface SelectRadioStep extends StepBase, FieldReference {
+  type: 'ui.selectRadio';
+  value: ValueExpression;
+}
+export interface HoverStep extends StepBase { type: 'ui.hover'; label: string }
+export interface KeyboardStep extends StepBase, FieldReference {
+  type: 'ui.keyboard';
+  key: string;
+}
+export interface ScrollToStep extends StepBase, FieldReference { type: 'ui.scrollTo' }
+export interface WaitForTextStep extends StepBase {
+  type: 'ui.waitForText'; text: string; timeoutMs?: number;
+}
+export interface WaitForElementStep extends StepBase, FieldReference {
+  type: 'ui.waitForElement'; timeoutMs?: number;
+}
+export interface AssertVisibleStep extends StepBase, FieldReference { type: 'ui.assertVisible' }
+export interface AssertHiddenStep extends StepBase, FieldReference { type: 'ui.assertHidden' }
+export interface GetTextStep extends StepBase, FieldReference {
+  type: 'ui.getText'; outputVariable: string;
+}
+export interface DoubleClickStep extends StepBase { type: 'ui.doubleClick'; label: string }
+export interface RightClickStep extends StepBase { type: 'ui.rightClick'; label: string }
+export interface ClearFieldStep extends StepBase {
+  type: 'ui.clearField'; object: string; field: string; fieldLabel?: string;
+}
+export interface TypeTextStep extends StepBase {
+  type: 'ui.typeText'; object: string; field: string; fieldLabel?: string; value: ValueExpression;
+}
+export interface SelectTabStep extends StepBase { type: 'ui.selectTab'; label: string }
+export interface AssertTextStep extends StepBase {
+  type: 'ui.assertText'; text: string; shouldExist?: boolean;
+}
+export interface AssertUrlStep extends StepBase {
+  type: 'ui.assertUrl'; contains?: string; equals?: string;
+}
+export interface RefreshPageStep extends StepBase { type: 'ui.refreshPage' }
+export interface GoBackStep extends StepBase { type: 'ui.goBack' }
+
+export interface ApiUpsertStep extends StepBase {
+  type: 'api.upsert'; object: string; externalIdField: string;
+  fields: FieldValues; output?: OutputMapping;
+}
+export interface CompositeRequest {
+  method: string;
+  /** Salesforce REST path, for example /services/data/v62.0/sobjects/Account. */
+  url: string;
+  referenceId?: string;
+  body?: Record<string, unknown>;
+}
+export interface ApiCompositeStep extends StepBase {
+  type: 'api.composite'; requests: CompositeRequest[];
+  /** Roll every subrequest back when one fails. Defaults to false. */
+  allOrNone?: boolean;
+  output?: OutputMapping;
+}
+export interface ApiToolingQueryStep extends StepBase {
+  type: 'api.toolingQuery'; query: string; assert?: Assertion[]; output?: OutputMapping;
+}
+export interface ApiMetadataDeployCheckStep extends StepBase {
+  type: 'api.metadataDeployCheck'; deployId?: string;
+  expectedStatus?: string; output?: OutputMapping;
+}
+export interface ApiSearchStep extends StepBase {
+  type: 'api.search'; query: string; assert?: Assertion[]; output?: OutputMapping;
+}
+export interface ApiDescribeStep extends StepBase {
+  type: 'api.describe'; object: string; output?: OutputMapping;
+}
+export interface ApiLimitsStep extends StepBase { type: 'api.limits'; output?: OutputMapping }
+export interface ApiCloneRecordStep extends StepBase {
+  type: 'api.cloneRecord'; object: string; recordId: string;
+  fields?: FieldValues; output?: OutputMapping;
+}
+export interface GlobalSearchStep extends StepBase {
+  type: 'salesforce.globalSearch'; searchText: string;
+}
+export interface OpenAppStep extends StepBase {
+  type: 'salesforce.openApp'; appName: string;
+}
+
+export interface RandomStringStep extends StepBase {
+  type: 'data.randomString'; variable: string; length?: number; prefix?: string;
+}
+export interface RandomNumberStep extends StepBase {
+  type: 'data.randomNumber'; variable: string; min?: number; max?: number;
+}
+export interface RandomDateStep extends StepBase {
+  type: 'data.randomDate'; variable: string; from?: string; to?: string;
+}
+export type TransformOperation =
+  | 'uppercase' | 'lowercase' | 'trim' | 'length' | 'reverse'
+  | 'substring' | 'replace' | 'append' | 'prepend';
+export interface TransformStep extends StepBase {
+  type: 'data.transform'; variable: string; value: ValueExpression;
+  operation: TransformOperation; argument?: string; replacement?: string;
+}
+export interface TodayStep extends StepBase {
+  type: 'data.today'; variable: string; offsetDays?: number;
+}
+export interface UuidStep extends StepBase { type: 'data.uuid'; variable: string }
+export interface IncrementStep extends StepBase {
+  type: 'data.increment'; variable: string; by?: number;
+}
+export interface SetVariableFromSoqlStep extends StepBase {
+  type: 'data.setVariableFromSoql'; query: string; field: string; variable: string;
+}
+export interface JoinListStep extends StepBase {
+  type: 'data.joinList'; variable: string; sourceVariable: string; separator?: string;
+}
+export interface SplitTextStep extends StepBase {
+  type: 'data.splitText'; variable: string; value: ValueExpression; separator?: string;
+}
+
+export interface AssertContainsStep extends StepBase {
+  type: 'assert.contains'; actual: ValueExpression; contains: string;
+}
+export interface AssertNotContainsStep extends StepBase {
+  type: 'assert.notContains'; actual: ValueExpression; contains: string;
+}
+export interface AssertNotEqualsStep extends StepBase {
+  type: 'assert.notEquals'; actual: ValueExpression; notEquals: ValueExpression;
+}
+export interface AssertGreaterThanStep extends StepBase {
+  type: 'assert.greaterThan'; actual: ValueExpression; expected: ValueExpression;
+}
+export interface AssertLessThanStep extends StepBase {
+  type: 'assert.lessThan'; actual: ValueExpression; expected: ValueExpression;
+}
+export interface AssertMatchesStep extends StepBase {
+  type: 'assert.matches'; actual: ValueExpression; pattern: string;
+}
+export interface AssertEmptyStep extends StepBase {
+  type: 'assert.empty'; actual: ValueExpression;
+}
+export interface AssertNotEmptyStep extends StepBase {
+  type: 'assert.notEmpty'; actual: ValueExpression;
+}
+
+export interface WaitStep extends StepBase { type: 'utility.wait'; durationMs: number }
+export interface RepeatStep extends StepBase {
+  type: 'control.repeat'; times: number; children: Step[];
+}
+export interface TryCatchStep extends StepBase {
+  type: 'control.tryCatch'; children: Step[]; catchChildren?: Step[];
+}
+
 /** Every step type the format understands. */
 export type Step =
   | ConnectStep
@@ -330,6 +591,7 @@ export type Step =
   | SetVariableStep
   | ReadDataFileStep
   | DatabaseQueryStep
+  | ReadSqliteStep
   | AssertValueStep
   | AssertLabelStep
   | AssertMessageStep
@@ -339,6 +601,23 @@ export type Step =
   | FailStep
   | LogStep
   | CustomJsStep
+  | RelatedListActionStep | RelatedListAssertRowStep | ListViewSelectStep
+  | ListViewSearchStep | TableRowClickStep | TableRowAssertStep
+  | FrameSwitchStep | DragDropStep | FileUploadStep | DatePickerStep
+  | MultiSelectStep | SetCheckedStep | AssertCheckedStep | SelectRadioStep
+  | HoverStep | KeyboardStep | ScrollToStep | WaitForTextStep
+  | WaitForElementStep | AssertVisibleStep | AssertHiddenStep | GetTextStep
+  | DoubleClickStep | RightClickStep | ClearFieldStep | TypeTextStep
+  | SelectTabStep | AssertTextStep | AssertUrlStep | RefreshPageStep
+  | GoBackStep | ApiUpsertStep | ApiCompositeStep | ApiToolingQueryStep
+  | ApiMetadataDeployCheckStep | ApiSearchStep | ApiDescribeStep
+  | ApiLimitsStep | ApiCloneRecordStep | GlobalSearchStep | OpenAppStep
+  | RandomStringStep | RandomNumberStep | RandomDateStep | TransformStep
+  | TodayStep | UuidStep | IncrementStep | SetVariableFromSoqlStep
+  | JoinListStep | SplitTextStep | AssertContainsStep
+  | AssertNotContainsStep | AssertNotEqualsStep | AssertGreaterThanStep
+  | AssertLessThanStep | AssertMatchesStep | AssertEmptyStep
+  | AssertNotEmptyStep | WaitStep | RepeatStep | TryCatchStep
   | CallTestStep;
 
 export type StepType = Step['type'];
@@ -374,6 +653,7 @@ export const KNOWN_STEP_TYPES: readonly StepType[] = [
   'data.readExcel',
   'data.readJson',
   'data.databaseQuery',
+  'data.readSqlite',
   'assert.value',
   'assert.label',
   'assert.message',
@@ -383,8 +663,46 @@ export const KNOWN_STEP_TYPES: readonly StepType[] = [
   'utility.fail',
   'utility.log',
   'utility.customJs',
+  'ui.relatedListAction', 'ui.relatedListAssertRow', 'ui.listViewSelect',
+  'ui.listViewSearch', 'ui.tableRowClick', 'ui.tableRowAssert',
+  'ui.frameSwitch', 'ui.dragDrop', 'ui.fileUpload', 'ui.datePicker',
+  'ui.multiSelect', 'ui.setChecked', 'ui.assertChecked', 'ui.selectRadio',
+  'ui.hover', 'ui.keyboard', 'ui.scrollTo', 'ui.waitForText',
+  'ui.waitForElement', 'ui.assertVisible', 'ui.assertHidden', 'ui.getText',
+  'ui.doubleClick', 'ui.rightClick', 'ui.clearField', 'ui.typeText',
+  'ui.selectTab', 'ui.assertText', 'ui.assertUrl', 'ui.refreshPage',
+  'ui.goBack', 'api.upsert', 'api.composite', 'api.toolingQuery',
+  'api.metadataDeployCheck', 'api.search', 'api.describe', 'api.limits',
+  'api.cloneRecord', 'salesforce.globalSearch', 'salesforce.openApp',
+  'data.randomString', 'data.randomNumber', 'data.randomDate',
+  'data.transform', 'data.today', 'data.uuid', 'data.increment',
+  'data.setVariableFromSoql', 'data.joinList', 'data.splitText',
+  'assert.contains', 'assert.notContains', 'assert.notEquals',
+  'assert.greaterThan', 'assert.lessThan', 'assert.matches',
+  'assert.empty', 'assert.notEmpty', 'utility.wait', 'control.repeat',
+  'control.tryCatch',
   'test.call',
 ];
+
+/** One input a callable test declares for its callers. */
+export interface CallableInput {
+  /** Variable name the called test reads, for example CompanyName. */
+  name: string;
+  /**
+   * Value used when the caller passes nothing. An input without a
+   * default is required: the caller must pass it.
+   */
+  defaultValue?: ScalarValue;
+}
+
+/**
+ * Parameters a test declares for Call Test steps: inputs callers may
+ * (or must) pass in, and output variable names callers may read back.
+ */
+export interface CallableDeclaration {
+  inputs: CallableInput[];
+  outputs: string[];
+}
 
 /** A parsed OrgSaathi test file. */
 export interface TestCase {
@@ -395,5 +713,184 @@ export interface TestCase {
   connection?: string;
   /** Initial variables available to every step. */
   variables?: Record<string, ScalarValue>;
+  /**
+   * Name or path of a test that runs before this one (for example to
+   * seed data), resolved by the Runner's test loader. It shares this
+   * test's variables, so values it sets are available to the steps.
+   * When setup fails, this test's steps are skipped and teardown
+   * still runs.
+   */
+  setupTest?: string;
+  /**
+   * Name or path of a test that always runs after this one, even when
+   * setup or the steps fail (for example to clean up data). It shares
+   * this test's variables.
+   */
+  teardownTest?: string;
+  /** Inputs/outputs declared for Call Test steps that call this test. */
+  callable?: CallableDeclaration;
   steps: Step[];
 }
+
+/**
+ * Page objects: a named screen plus the fields captured on it.
+ * Metadata (object + field API name) stays the primary identification;
+ * `selector` and `frame` are fallbacks for custom components only.
+ * Stored as one JSON file per project, for example page-objects.json:
+ * { "formatVersion": 1, "pageObjects": [ { "name": "Lead New",
+ *   "object": "Lead", "fields": [ { "name": "LastName",
+ *   "label": "Last Name", "object": "Lead", "field": "LastName" } ] } ] }
+ */
+export interface PageObjectField {
+  /** Stable name used by steps (pageObjectField). */
+  name: string;
+  /** Visible label captured from the page. */
+  label: string;
+  object?: string;
+  /** Field API name, when metadata resolved it. */
+  field?: string;
+  /** Fallback CSS selector for custom components; never the primary locator. */
+  selector?: string;
+  /** Frame name/title/URL fragment the field lives in, when known. */
+  frame?: string;
+  kind?: string;
+}
+
+export interface PageObject {
+  /** Screen name, for example "Lead New". */
+  name: string;
+  object?: string;
+  fields: PageObjectField[];
+}
+
+export interface PageObjectFile {
+  formatVersion: 1;
+  pageObjects: PageObject[];
+}
+
+export interface PageObjectValidation {
+  valid: boolean;
+  errors: string[];
+  value?: PageObjectFile;
+}
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Validate a parsed page-object file; errors carry JSON paths. */
+export function validatePageObjectFile(input: unknown): PageObjectValidation {
+  const errors: string[] = [];
+  if (!isRecordValue(input)) return { valid: false, errors: ['Page object file must be a JSON object.'] };
+  if (input.formatVersion !== 1) {
+    errors.push(`formatVersion: must be 1; got ${JSON.stringify(input.formatVersion)}.`);
+  }
+  if (!Array.isArray(input.pageObjects)) {
+    errors.push('pageObjects: is required and must be an array.');
+    return { valid: false, errors };
+  }
+  const screenNames = new Set<string>();
+  input.pageObjects.forEach((pageObject, i) => {
+    const at = `pageObjects[${i}]`;
+    if (!isRecordValue(pageObject)) { errors.push(`${at}: each page object must be an object.`); return; }
+    if (typeof pageObject.name !== 'string' || !pageObject.name.trim()) {
+      errors.push(`${at}.name: is required (the screen name).`);
+    } else if (screenNames.has(pageObject.name)) {
+      errors.push(`${at}.name: duplicate page object "${pageObject.name}".`);
+    } else screenNames.add(pageObject.name);
+    if (!Array.isArray(pageObject.fields)) {
+      errors.push(`${at}.fields: is required and must be an array.`);
+      return;
+    }
+    const fieldNames = new Set<string>();
+    pageObject.fields.forEach((field, j) => {
+      const fat = `${at}.fields[${j}]`;
+      if (!isRecordValue(field)) { errors.push(`${fat}: each field must be an object.`); return; }
+      for (const key of ['name', 'label'] as const) {
+        if (typeof field[key] !== 'string' || !(field[key] as string).trim()) {
+          errors.push(`${fat}.${key}: is required and must be a non-empty string.`);
+        }
+      }
+      if (typeof field.name === 'string') {
+        if (fieldNames.has(field.name)) errors.push(`${fat}.name: duplicate field "${field.name}" on this screen.`);
+        fieldNames.add(field.name);
+      }
+      for (const key of ['object', 'field', 'selector', 'frame', 'kind'] as const) {
+        if (field[key] !== undefined && typeof field[key] !== 'string') {
+          errors.push(`${fat}.${key}: must be a string when present.`);
+        }
+      }
+    });
+  });
+  return errors.length
+    ? { valid: false, errors }
+    : { valid: true, errors: [], value: input as unknown as PageObjectFile };
+}
+
+/** Parse and validate page-object JSON text; throws a readable error. */
+export function parsePageObjectFile(json: string): PageObjectFile {
+  let parsed: unknown;
+  try { parsed = JSON.parse(json); }
+  catch (error) {
+    throw new Error(`Page object file is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const result = validatePageObjectFile(parsed);
+  if (!result.valid || !result.value) {
+    throw new Error(`Page object file is invalid: ${result.errors.join(' ')}`);
+  }
+  return result.value;
+}
+
+export function serializePageObjectFile(file: PageObjectFile): string {
+  const result = validatePageObjectFile(file);
+  if (!result.valid) throw new Error(`Page object file is invalid: ${result.errors.join(' ')}`);
+  return JSON.stringify(file, null, 2) + '\n';
+}
+
+/** Find one field by page object (screen) name and field name or label. */
+export function findPageObjectField(
+  file: PageObjectFile | PageObject[],
+  pageObjectName: string,
+  fieldName: string,
+): { pageObject: PageObject; field: PageObjectField } | undefined {
+  const list = Array.isArray(file) ? file : file.pageObjects;
+  const pageObject = list.find((entry) => entry.name === pageObjectName);
+  if (!pageObject) return undefined;
+  const field = pageObject.fields.find(
+    (entry) => entry.name === fieldName || entry.label === fieldName || entry.field === fieldName,
+  );
+  return field ? { pageObject, field } : undefined;
+}
+
+/**
+ * Add or replace one captured field on a screen, returning a new file.
+ * The input file is not modified.
+ */
+export function upsertPageObjectField(
+  file: PageObjectFile,
+  screenName: string,
+  field: PageObjectField,
+  object?: string,
+): PageObjectFile {
+  if (!screenName.trim()) throw new Error('A page object needs a screen name to save a field to.');
+  if (!field.name.trim() || !field.label.trim()) {
+    throw new Error('A page object field needs both a name and a visible label.');
+  }
+  const pageObjects = file.pageObjects.map((entry) => ({
+    ...entry,
+    fields: entry.fields.map((f) => ({ ...f })),
+  }));
+  let pageObject = pageObjects.find((entry) => entry.name === screenName);
+  if (!pageObject) {
+    pageObject = { name: screenName, ...(object ? { object } : {}), fields: [] };
+    pageObjects.push(pageObject);
+  } else if (object && !pageObject.object) pageObject.object = object;
+  const existing = pageObject.fields.findIndex((entry) => entry.name === field.name);
+  if (existing >= 0) pageObject.fields[existing] = { ...field };
+  else pageObject.fields.push({ ...field });
+  const next: PageObjectFile = { formatVersion: 1, pageObjects };
+  const result = validatePageObjectFile(next);
+  if (!result.valid) throw new Error(`Page object file is invalid: ${result.errors.join(' ')}`);
+  return next;
+}
+

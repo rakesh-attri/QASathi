@@ -1,0 +1,89 @@
+/* Core authoring depth: step editor forms, step operations, variables. */
+
+.field-error {
+  color: var(--danger);
+  font-size: 12.5px;
+  font-weight: 600;
+  margin: 4px 0 0;
+  display: block;
+}
+.field-error.general {
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+  margin-bottom: 12px;
+}
+.field-hint {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+.field textarea {
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-md);
+  resize: vertical;
+  width: 100%;
+  box-sizing: border-box;
+}
+.value-with-picker { display: flex; gap: 6px; align-items: flex-start; }
+.value-with-picker > input, .value-with-picker > select, .value-with-picker > textarea {
+  flex: 1; min-width: 0;
+}
+.var-picker { max-width: 150px; flex: none; }
+
+.rows-editor { gap: 8px; }
+.row-editor-row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.row-editor-row input, .row-editor-row select {
+  flex: 1; min-width: 0; font: inherit; padding: 7px 9px;
+  border: 1px solid var(--border-input); border-radius: var(--radius-md);
+}
+.row-editor-row .btn { flex: none; padding: 5px 9px; font-size: 12px; }
+.assertion-row select { flex: 0 0 120px; }
+.nested-note .btn { align-self: flex-start; }
+.nested-row {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 4px 0 4px 12px; font-size: 12.5px; color: var(--muted);
+}
+.case-editor { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px; margin-bottom: 8px; }
+.editor-options { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 14px; }
+
+.step-row.disabled-step .step-label { text-decoration: line-through; color: var(--muted); }
+.step-disabled-badge {
+  font-size: 10px; font-weight: 700; text-transform: uppercase;
+  color: var(--muted); border: 1px solid var(--border-input);
+  border-radius: 999px; padding: 1px 6px; margin-left: 6px;
+}
+.step-actions { display: none; gap: 1px; margin-left: auto; }
+.step-row:hover .step-actions, .step-row.selected .step-actions { display: inline-flex; }
+.step-action {
+  padding: 3px; border-radius: 4px; color: var(--muted);
+  display: inline-grid; place-items: center; background: none; border: none; cursor: pointer;
+}
+.step-action:hover:not(:disabled) { background: var(--selected); color: var(--primary-dark); }
+.step-action:disabled { opacity: 0.35; cursor: default; }
+
+.checklist-toolbar { display: flex; gap: 6px; padding: 8px 10px 0; flex-wrap: wrap; }
+.checklist-toolbar .btn { padding: 5px 9px; font-size: 12px; }
+
+.step-context-menu {
+  position: fixed; z-index: 60; min-width: 190px;
+  background: var(--card); border: 1px solid var(--border-input);
+  border-radius: var(--radius-md); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+  padding: 4px; display: flex; flex-direction: column;
+}
+.step-context-menu button {
+  text-align: left; padding: 7px 10px; border-radius: 6px;
+  background: none; border: none; font: inherit; font-size: 13px; cursor: pointer;
+}
+.step-context-menu button:hover:not(:disabled) { background: var(--selected); }
+.step-context-menu button:disabled { opacity: 0.4; cursor: default; }
+
+.variables-panel h3, .test-settings-panel h3 { margin: 20px 0 8px; font-size: 14px; }
+.test-settings-panel h4 { margin: 14px 0 6px; font-size: 13px; }
+.variables-table td { vertical-align: top; }
+
+/* Error/hint sentences must not inherit the label capitalization. */
+.field > span.field-error,
+.field > span.field-hint { text-transform: none; }

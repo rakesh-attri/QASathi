@@ -42,3 +42,23 @@ export function labelCandidates(step: {
   }
   return out;
 }
+
+export type PageKind = "visualforce" | "aura" | "lightning" | "classic" | "unknown";
+
+/**
+ * Classify a Salesforce page from its URL (and optionally HTML) so
+ * drivers can pick frame/label strategies: Visualforce lives under
+ * /apex/ (usually iframed), Aura apps expose $A, Lightning is /lightning/.
+ */
+export function detectPageKind(url: string, html = ""): PageKind {
+  if (/\/apex\//.test(url)) return "visualforce";
+  if (/\/lightning\//.test(url)) return html.includes("$A") || /aura/i.test(html) ? "aura" : "lightning";
+  if (/\$A\.|aura:component|lightning-/.test(html)) return "aura";
+  if (/\.salesforce\.com\/[A-Za-z0-9]{3}/.test(url)) return "classic";
+  return "unknown";
+}
+
+/** Visualforce page name from a /apex/<page> URL, when present. */
+export function visualforcePageName(url: string): string | undefined {
+  return url.match(/\/apex\/([A-Za-z0-9_]+)/)?.[1];
+}

@@ -25,25 +25,46 @@ export default function SettingsView({
   onSetActiveProfile: (id: string) => void;
 }) {
   const [draft, setDraft] = useState<EnvironmentProfile | null>(null);
-  const [variablesText, setVariablesText] = useState('');
+  const [variableRows, setVariableRows] = useState<[string, string][]>([]);
+  const [profileError, setProfileError] = useState('');
+  const [notice, setNotice] = useState('');
 
   const edit = (profile: EnvironmentProfile) => {
     setDraft({ ...profile });
-    setVariablesText(
-      Object.entries(profile.variables)
-        .map(([k, v]) => `${k}=${v}`)
-        .join('\n'),
-    );
+    setProfileError('');
+    setVariableRows(Object.entries(profile.variables));
   };
 
   const saveDraft = () => {
     if (!draft) return;
-    const variables: Record<string, string> = {};
-    for (const line of variablesText.split('\n')) {
-      const eq = line.indexOf('=');
-      if (eq > 0) variables[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+    const name = draft.name.trim();
+    if (!name) {
+      setProfileError('Profile name is required, for example QA Sandbox.');
+      return;
     }
-    onSaveProfile({ ...draft, variables });
+    if (profiles.some((p) => p.id !== draft.id && p.name.toLowerCase() === name.toLowerCase())) {
+      setProfileError(`A profile named "${name}" already exists. Pick a different name.`);
+      return;
+    }
+    const variables: Record<string, string> = {};
+    for (const [key, value] of variableRows) {
+      const varName = key.trim();
+      if (!varName && !value.trim()) continue;
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(varName)) {
+        setProfileError(
+          `"${varName || '(blank)'}" is not a valid variable name. Use letters, digits ` +
+            'and underscore, without braces.',
+        );
+        return;
+      }
+      if (varName in variables) {
+        setProfileError(`Variable "${varName}" is listed twice. Keep one row per variable.`);
+        return;
+      }
+      variables[varName] = value;
+    }
+    onSaveProfile({ ...draft, name, variables });
+    setNotice(`Saved Environment Profile "${name}". It is stored in this project's file.`);
     setDraft(null);
   };
 
@@ -114,11 +135,71 @@ export default function SettingsView({
         <label className="check-row">
           <input
             type="checkbox"
+            aria-label="Record run video"
             checked={settings.runner.recordVideo}
             onChange={(e) => onSettings({ runner: { ...settings.runner, recordVideo: e.target.checked } })}
           />{' '}
           Record run video
         </label>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            aria-label="Screenshot on every step"
+            checked={settings.runner.screenshotEveryStep}
+            onChange={(e) =>
+              onSettings({ runner: { ...settings.runner, screenshotEveryStep: e.target.checked } })
+            }
+          />{' '}
+          Screenshot on every step
+        </label>
+        <div className="form-grid">
+          <label className="field">
+            <span>Parallel tests (concurrency)</span>
+            <input
+              type="number"
+              aria-label="Parallel tests (concurrency)"
+              min={1}
+              max={8}
+              step={1}
+              value={settings.runner.concurrency}
+              onChange={(e) => {
+                const value = Number(e.target.value);
+                if (Number.isInteger(value) && value >= 1 && value <= 8) {
+                  onSettings({ runner: { ...settings.runner, concurrency: value } });
+                }
+              }}
+            />
+            <span className="field-hint">
+              How many tests Run all / Run selected execute at once (1–8). Higher values
+              open more browser windows against the same org.
+            </span>
+          </label>
+          <label className="field">
+            <span>Retry failed tests</span>
+            <input
+              type="number"
+              aria-label="Retry failed tests"
+              min={0}
+              max={5}
+              step={1}
+              value={settings.runner.retryCount}
+              onChange={(e) => {
+                const value = Number(e.target.value);
+                if (Number.isInteger(value) && value >= 0 && value <= 5) {
+                  onSettings({ runner: { ...settings.runner, retryCount: value } });
+                }
+              }}
+            />
+            <span className="field-hint">
+              Extra attempts after a failure (0–5). A test that passes only after a retry
+              is marked flaky in Executions.
+            </span>
+          </label>
+        </div>
+        <p className="hint">
+          Runner defaults are saved in this project's file and apply to single runs,
+          Run all, and Run selected.
+        </p>
         <p className="hint">
           AI Authoring uses your own API key, entered in the AI Assistant panel. The key is kept
           in memory only and is never saved in Settings or anywhere on disk.
@@ -146,6 +227,10 @@ export default function SettingsView({
           A profile picks the connection and supplies variables to the Runner as {'{Name}'}.
           The active profile is selected in the header.
         </p>
+        {notice && <p className="hint metadata" role="status">{notice}</p>}
+        {profiles.length === 0 && !draft && (
+          <p className="hint">No Environment Profiles yet. Create one to pair a connection with run variables.</p>
+        )}
         {profiles.map((profile) => (
           <div key={profile.id} className="connection-row">
             <span className={`dot ${profile.id === activeProfileId ? '' : 'dot-off'}`} />
@@ -156,12 +241,27 @@ export default function SettingsView({
             {profile.id === activeProfileId ? (
               <span className="connection-status">Active</span>
             ) : (
-              <button className="btn ghost" onClick={() => onSetActiveProfile(profile.id)}>
+              <button
+                className="btn ghost"
+                onClick={() => {
+                  onSetActiveProfile(profile.id);
+                  setNotice(`"${profile.name}" is now the active Environment Profile.`);
+                }}
+              >
                 Make active
               </button>
             )}
             <button className="btn ghost" onClick={() => edit(profile)}>Edit</button>
-            <button className="btn ghost" onClick={() => onRemoveProfile(profile.id)}>Delete</button>
+            <button
+              className="btn ghost"
+              onClick={() => {
+                onRemoveProfile(profile.id);
+                setNotice(`Deleted Environment Profile "${profile.name}".`);
+                if (draft?.id === profile.id) setDraft(null);
+              }}
+            >
+              Delete
+            </button>
           </div>
         ))}
 
@@ -195,18 +295,54 @@ export default function SettingsView({
                 )}
               </label>
             </div>
-            <label className="field">
-              <span>Variables, one per line as Name=value</span>
-              <textarea
-                rows={4}
-                value={variablesText}
-                onChange={(e) => setVariablesText(e.target.value)}
-                placeholder={'TestCompany=Acme\nLeadStatus=New'}
-              />
-            </label>
+            <div className="field">
+              <span>Profile variables</span>
+              <span className="field-hint">
+                Supplied to the Runner as {'{Name}'} when this profile is active.
+              </span>
+              {variableRows.length === 0 && <p className="hint">No variables yet.</p>}
+              {variableRows.map(([key, value], i) => (
+                <div key={i} className="row-editor-row">
+                  <input
+                    aria-label={`Profile variable name ${i + 1}`}
+                    value={key}
+                    placeholder="Variable name, for example TestCompany"
+                    onChange={(e) =>
+                      setVariableRows(variableRows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))
+                    }
+                  />
+                  <input
+                    aria-label={`Profile variable value ${i + 1}`}
+                    value={value}
+                    placeholder="Value"
+                    onChange={(e) =>
+                      setVariableRows(variableRows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))
+                    }
+                  />
+                  <button
+                    className="btn ghost"
+                    aria-label={`Remove profile variable ${i + 1}`}
+                    onClick={() => setVariableRows(variableRows.filter((_, j) => j !== i))}
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+              <button
+                className="btn secondary"
+                onClick={() => setVariableRows([...variableRows, ['', '']])}
+              >
+                Add profile variable
+              </button>
+            </div>
+            {profileError && <p className="field-error" role="alert">{profileError}</p>}
             <div className="builder-foot profile-foot">
               <button className="btn ghost" onClick={() => setDraft(null)}>Cancel</button>
-              <button className="btn primary" onClick={saveDraft} disabled={!draft.name.trim()}>
+              <button
+                className="btn primary"
+                onClick={saveDraft}
+                title={draft.name.trim() ? 'Save this Environment Profile' : 'Give the profile a name first'}
+              >
                 Save profile
               </button>
             </div>

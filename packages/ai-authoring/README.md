@@ -19,3 +19,19 @@ draft test steps, using the user's own LLM API key.
 - `suggestLocatorRepair(step, metadata)` proposes a metadata-backed
   repair for a failed field locator with reasoning and alternatives.
   It only proposes; the user confirms before anything changes.
+
+## Proof harness and self-healing approval
+
+- `runAiAuthoringLiveProof()` proves the full path (prompt → provider
+  HTTP call → parse → core validation) with a bring-your-own key from
+  the environment: `ORGSAATHI_AI_API_KEY` (or `OPENAI_API_KEY`),
+  optional `ORGSAATHI_AI_MODEL` and `ORGSAATHI_AI_BASE_URL`. With no
+  key it returns `{ status: 'skipped', reason }` instead of failing,
+  so CI without secrets stays green and honest. The key is never
+  printed, returned, or stored. Tests prove the same path end-to-end
+  against a mock provider server over real HTTP.
+- Self-healing approval flow: `createHealingProposal(suggestion)` →
+  `approveHealingProposal(proposal, steps, { decidedBy })` returns a
+  new steps array with the locator repaired (original untouched), or
+  `rejectHealingProposal(...)` returns the steps unchanged. A
+  proposal can be decided exactly once, and the decider is recorded.

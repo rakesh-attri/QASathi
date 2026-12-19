@@ -78,6 +78,8 @@ export interface CycleItem {
 
 export interface Defect {
   id: string;
+  /** Link to an external tracker issue (for example a Jira key), when synced. */
+  externalRef?: ExternalIssueRef;
   title: string;
   description?: string;
   severity: DefectSeverity;
@@ -120,6 +122,50 @@ export interface Schedule {
   updatedAt: string;
 }
 
+/** A defect's link to an issue in an external tracker. */
+export interface ExternalIssueRef {
+  provider: string;
+  /** Tracker issue key, for example "QA-123". */
+  key: string;
+  url?: string;
+  /** Last status seen in the tracker, verbatim. */
+  externalStatus?: string;
+  syncedAt?: string;
+}
+
+/* ---------------- team layer ---------------- */
+
+export type TeamRole = 'admin' | 'editor' | 'viewer';
+
+/** Who is performing an action. Supplied by the host app / CLI. */
+export interface Actor {
+  id: string;
+  name: string;
+  role: TeamRole;
+}
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  email?: string;
+  role: TeamRole;
+  addedAt: string;
+}
+
+/** One immutable audit record: who did what, when. */
+export interface AuditEntry {
+  id: string;
+  at: string;
+  actorId: string;
+  actorName: string;
+  actorRole: TeamRole;
+  /** Dotted action id, for example "plan.created" or "defect.statusChanged". */
+  action: string;
+  entityType: 'plan' | 'suite' | 'cycle' | 'cycleItem' | 'defect' | 'run' | 'schedule' | 'member';
+  entityId: string;
+  detail?: string;
+}
+
 export interface TestManagementState {
   version: 1;
   plans: TestPlan[];
@@ -129,10 +175,14 @@ export interface TestManagementState {
   defects: Defect[];
   runs: RunResult[];
   schedules: Schedule[];
+  /** Team members and roles. Optional so pre-team state files still load. */
+  members?: TeamMember[];
+  /** Append-only audit log. Optional so pre-team state files still load. */
+  auditLog?: AuditEntry[];
 }
 
 export function emptyState(): TestManagementState {
-  return { version: 1, plans: [], suites: [], cycles: [], items: [], defects: [], runs: [], schedules: [] };
+  return { version: 1, plans: [], suites: [], cycles: [], items: [], defects: [], runs: [], schedules: [], members: [], auditLog: [] };
 }
 
 /** Persistence behind an interface: in-memory, JSON file, or SQLite later. */

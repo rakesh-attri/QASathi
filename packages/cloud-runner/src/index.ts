@@ -8,7 +8,7 @@
  * (desktop/CLI) and inside the hosted worker container described in
  * docs/cloud-runner.md — only the driver factory and job source differ.
  */
-import { runTestCase } from "@orgsaathi/runner";
+import { reportToJUnitXml, runTestCase } from "@orgsaathi/runner";
 import type { Drivers, RunOptions, RunReport, TestCase } from "@orgsaathi/runner";
 
 export interface CloudJob {
@@ -310,4 +310,51 @@ export function cloudReportToText(report: CloudRunReport): string {
     `${s.flaky} flaky, ${s.totalAttempts} attempts, ${report.durationMs}ms at concurrency ${report.concurrency}`,
   );
   return lines.join("\n") + "\n";
+}
+
+/**
+ * JUnit XML for a whole cloud run, for CI test-results views. Jobs
+ * that passed only after a retry are marked flaky; cancelled jobs and
+ * jobs without a runner report become a single skipped/failed case so
+ * nothing silently disappears from the CI view.
+ */
+export function cloudReportToJUnitXml(report: CloudRunReport): string {
+  const reports: RunReport[] = report.results.map((result) => {
+    if (result.report) return result.report;
+    const cancelled = result.status === "cancelled";
+    return {
+      testName: result.testName,
+      status: cancelled ? "passed" : "failed",
+      startedAt: report.startedAt,
+      finishedAt: report.finishedAt,
+      durationMs: result.durationMs,
+      results: [
+        {
+          stepId: result.jobId,
+          path: "1",
+          type: "cloud.job",
+          label: cancelled ? "Cancelled before execution" : "Job failed before producing a report",
+          status: cancelled ? "skipped" : "failed",
+          durationMs: result.durationMs,
+          error: result.attempts.at(-1)?.error,
+        },
+      ],
+      summary: {
+        total: 1,
+        passed: 0,
+        failed: cancelled ? 0 : 1,
+        skipped: cancelled ? 1 : 0,
+      },
+      variables: {},
+    };
+  });
+  return reportToJUnitXml(reports, {
+    suiteName: "OrgSaathi Cloud Runner",
+    flakyTestNames: report.results
+      .filter((r) => r.status === "passed" && r.attempts.length > 1)
+      .map((r) => r.testName),
+    attemptsByTestName: Object.fromEntries(
+      report.results.map((r) => [r.testName, r.attempts.length]),
+    ),
+  });
 }

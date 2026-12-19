@@ -1,0 +1,109 @@
+# OrgSaathi Salesforce tests on GitHub Actions.
+# Copy to .github/workflows/orgsaathi.yml in the repo that holds your
+# test cases (tests/*.testcase.json). See docs/ci/README.md in the
+# OrgSaathi repo for the one-time Salesforce JWT setup and the secrets
+# this workflow expects:
+#   ORGSAATHI_JWT_CLIENT_ID, ORGSAATHI_JWT_USERNAME,
+#   ORGSAATHI_JWT_PRIVATE_KEY, ORGSAATHI_LOGIN_URL (optional)
+name: OrgSaathi tests
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 2 * * *" # nightly regression run
+  workflow_dispatch:
+
+env:
+  ORGSAATHI_CLI: node orgsaathi/apps/cli/dist/src/cli.js
+  TEST_GLOB: "tests/*.testcase.json"
+  DATA_TAG: "ci-${{ github.run_id }}"
+
+jobs:
+  orgsaathi:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out test cases
+        uses: actions/checkout@v4
+
+      - name: Check out OrgSaathi
+        uses: actions/checkout@v4
+        with:
+          repository: rakesh-attri/QASathi
+          path: orgsaathi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: orgsaathi/package-lock.json
+
+      - name: Build the OrgSaathi CLI
+        working-directory: orgsaathi
+        run: |
+          npm ci
+          npm run build --workspace=@orgsaathi/cli
+          npx playwright install --with-deps chromium
+
+      - name: Write the JWT private key from secrets
+        env:
+          ORGSAATHI_JWT_PRIVATE_KEY: ${{ secrets.ORGSAATHI_JWT_PRIVATE_KEY }}
+        run: |
+          umask 077
+          printf '%s' "$ORGSAATHI_JWT_PRIVATE_KEY" > "$RUNNER_TEMP/orgsaathi-ci.key"
+          echo "ORGSAATHI_JWT_PRIVATE_KEY_PATH=$RUNNER_TEMP/orgsaathi-ci.key" >> "$GITHUB_ENV"
+
+      - name: Generate tagged test data
+        env:
+          ORGSAATHI_JWT_CLIENT_ID: ${{ secrets.ORGSAATHI_JWT_CLIENT_ID }}
+          ORGSAATHI_JWT_USERNAME: ${{ secrets.ORGSAATHI_JWT_USERNAME }}
+          ORGSAATHI_LOGIN_URL: ${{ secrets.ORGSAATHI_LOGIN_URL }}
+        run: |
+          $ORGSAATHI_CLI data generate --object Lead --count 25 \
+            --tag "$DATA_TAG" --seed 42 --auth jwt
+
+      - name: Run OrgSaathi tests
+        env:
+          ORGSAATHI_JWT_CLIENT_ID: ${{ secrets.ORGSAATHI_JWT_CLIENT_ID }}
+          ORGSAATHI_JWT_USERNAME: ${{ secrets.ORGSAATHI_JWT_USERNAME }}
+          ORGSAATHI_LOGIN_URL: ${{ secrets.ORGSAATHI_LOGIN_URL }}
+        run: |
+          mkdir -p reports screenshots videos
+          status=0
+          for test_file in $TEST_GLOB; do
+            name="$(basename "$test_file" .testcase.json)"
+            echo "=== $test_file ==="
+            $ORGSAATHI_CLI run "$test_file" --auth jwt \
+              --junit "reports/$name.xml" \
+              --report "reports/$name.html" \
+              --screenshots "screenshots/$name" \
+              --video "videos/$name" || status=1
+          done
+          exit $status
+
+      - name: Clean up generated test data
+        if: always()
+        env:
+          ORGSAATHI_JWT_CLIENT_ID: ${{ secrets.ORGSAATHI_JWT_CLIENT_ID }}
+          ORGSAATHI_JWT_USERNAME: ${{ secrets.ORGSAATHI_JWT_USERNAME }}
+          ORGSAATHI_LOGIN_URL: ${{ secrets.ORGSAATHI_LOGIN_URL }}
+        run: $ORGSAATHI_CLI data cleanup --tag "$DATA_TAG" --auth jwt
+
+      # JUnit results in the Checks UI. Any JUnit reporter action works;
+      # this one is widely used. Remove if you only want artifacts.
+      - name: Publish test results
+        if: always()
+        uses: mikepenz/action-junit-report@v4
+        with:
+          report_paths: "reports/*.xml"
+
+      - name: Upload reports, screenshots, and videos
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: orgsaathi-results
+          path: |
+            reports/
+            screenshots/
+            videos/
+          if-no-files-found: ignore

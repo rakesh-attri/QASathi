@@ -1,0 +1,36 @@
+{
+  "bin": {
+    "orgsaathi-mcp": "dist/main.js"
+  },
+  "dependencies": {
+    "@orgsaathi/core": "*",
+    "@orgsaathi/palette": "*"
+  },
+  "description": "OrgSaathi MCP server: expose project tests, validation, palette steps, runs and reports to MCP clients over stdio",
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.0.0"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "license": "MIT",
+  "main": "dist/index.js",
+  "name": "@orgsaathi/mcp-server",
+  "scripts": {
+    "prebuild": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/palette",
+    "pretypecheck": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/palette",
+    "pretest": "npm run build --workspace=@orgsaathi/core --workspace=@orgsaathi/palette",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "version": "0.1.0"
+}

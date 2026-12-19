@@ -118,7 +118,7 @@ test("picklist draft step carries values and form data", () => {
   const r = resolveField(s, metadata);
   assert.equal(r.fieldApiName, "Status");
   const draft = buildDraftStep(s, r, metadata);
-  assert.equal(draft.step.type, "ui.setField");
+  assert.equal(draft.step.type, "ui.select");
   assert.equal(draft.step.object, "Lead");
   assert.equal(draft.step.field, "Status");
   assert.equal(draft.step.value, "New");
@@ -126,7 +126,7 @@ test("picklist draft step carries values and form data", () => {
   assert.deepEqual(draft.form.fieldDetails.picklistValues, ["New", "Working", "Closed"]);
   assert.equal(draft.form.pageStructure.mainPage, "Lead");
   assert.deepEqual(draft.form.interaction.options, ["set", "clear", "assert"]);
-  assert.equal(draft.description, "Set the Lead Status field to New");
+  assert.equal(draft.description, "Select New in the Lead Status field");
 });
 
 test("read-only field drafts an assert step", () => {
