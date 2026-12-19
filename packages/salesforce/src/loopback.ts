@@ -11,6 +11,12 @@ export interface LoopbackCallbackOptions {
   path?: string;
   /** Defaults to five minutes. */
   timeoutMs?: number;
+  /**
+   * How long to keep retrying when the port is still held by a
+   * just-closed callback server (EADDRINUSE), e.g. the previous
+   * sign-in attempt releasing the socket. Defaults to 2 seconds.
+   */
+  bindRetryMs?: number;
 }
 
 export interface OAuthCallbackResult {
@@ -144,12 +150,21 @@ export async function startLoopbackCallbackServer(
   }, timeoutMs);
   timer.unref();
 
+  // One shared close operation: close() must not resolve until the
+  // socket is actually released, or the next sign-in attempt hits
+  // EADDRINUSE on the same port (seen on Windows after cancelling).
+  let closePromise: Promise<void> | null = null;
+  function closeOnce(): Promise<void> {
+    closePromise ??= closeServer(server);
+    return closePromise;
+  }
+
   function settleSuccess(result: OAuthCallbackResult): void {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
     resolveResult(result);
-    void closeServer(server);
+    void closeOnce();
   }
 
   function settleError(error: unknown): void {
@@ -157,24 +172,28 @@ export async function startLoopbackCallbackServer(
     settled = true;
     clearTimeout(timer);
     rejectResult(error);
-    void closeServer(server);
+    void closeOnce();
   }
 
-  await new Promise<void>((resolve, reject) => {
-    const onError = (error: Error) => reject(error);
-    server.once("error", onError);
-    server.listen(options.port ?? 0, "127.0.0.1", () => {
-      server.off("error", onError);
-      resolve();
-    });
-  }).catch((cause: unknown) => {
+  const requestedPort = options.port ?? 0;
+  try {
+    await listenWithRetry(server, requestedPort, options.bindRetryMs ?? 2_000);
+  } catch (cause: unknown) {
     clearTimeout(timer);
+    if (isAddressInUse(cause) && requestedPort !== 0) {
+      throw new SalesforceAuthError(
+        "network_error",
+        `Port ${requestedPort} is busy, so OrgSaathi cannot receive the Salesforce sign-in callback. ` +
+          "Close other OrgSaathi windows (or the app using that port) and try connecting again.",
+        { cause },
+      );
+    }
     throw new SalesforceAuthError(
       "network_error",
       "Could not start the local sign-in callback server.",
       { cause },
     );
-  });
+  }
 
   const address = server.address() as AddressInfo;
   const redirectUri = `http://127.0.0.1:${address.port}${callbackPath}`;
@@ -192,9 +211,45 @@ export async function startLoopbackCallbackServer(
           ),
         );
       }
-      await closeServer(server);
+      await closeOnce();
     },
   };
+}
+
+function isAddressInUse(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { code?: unknown }).code === "EADDRINUSE"
+  );
+}
+
+/**
+ * Bind, retrying briefly on EADDRINUSE: a just-cancelled sign-in may
+ * still be releasing the port, and that must not fail the next attempt.
+ */
+async function listenWithRetry(
+  server: Server,
+  port: number,
+  bindRetryMs: number,
+): Promise<void> {
+  const deadline = Date.now() + Math.max(0, bindRetryMs);
+  for (;;) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onError = (error: Error) => reject(error);
+        server.once("error", onError);
+        server.listen(port, "127.0.0.1", () => {
+          server.off("error", onError);
+          resolve();
+        });
+      });
+      return;
+    } catch (error) {
+      if (!isAddressInUse(error) || Date.now() >= deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 }
 
 function normalizePath(path: string): string {

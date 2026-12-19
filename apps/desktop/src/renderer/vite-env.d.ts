@@ -257,6 +257,8 @@ interface OrgSaathiBridge {
     confirmProduction?: boolean;
   }): Promise<IpcResult<SalesforceConnectionStatus>>;
   salesforceStatus(): Promise<IpcResult<SalesforceConnectionStatus>>;
+  /** Cancel an in-flight sign-in and release the callback port. */
+  salesforceCancelConnect(): Promise<IpcResult<SalesforceConnectionStatus>>;
   salesforceDisconnect(): Promise<IpcResult<SalesforceConnectionStatus>>;
   salesforceDescribeObject(objectApiName: string): Promise<IpcResult<unknown>>;
   metadataStatus(): Promise<IpcResult<MetadataStatus>>;

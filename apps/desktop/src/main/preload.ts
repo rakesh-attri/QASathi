@@ -308,6 +308,8 @@ export interface OrgSaathiBridge {
     confirmProduction?: boolean;
   }): Promise<IpcResult<SalesforceConnectionStatus>>;
   salesforceStatus(): Promise<IpcResult<SalesforceConnectionStatus>>;
+  /** Cancel an in-flight sign-in and release the callback port. */
+  salesforceCancelConnect(): Promise<IpcResult<SalesforceConnectionStatus>>;
   salesforceDisconnect(): Promise<IpcResult<SalesforceConnectionStatus>>;
   salesforceDescribeObject(objectApiName: string): Promise<IpcResult<unknown>>;
   /** Org metadata: auto-fetched after connect, cached on disk per org. */
@@ -472,6 +474,10 @@ const bridge: OrgSaathiBridge = {
     >,
   salesforceStatus: () =>
     ipcRenderer.invoke('salesforce:status') as Promise<IpcResult<SalesforceConnectionStatus>>,
+  salesforceCancelConnect: () =>
+    ipcRenderer.invoke('salesforce:cancel-connect') as Promise<
+      IpcResult<SalesforceConnectionStatus>
+    >,
   salesforceDisconnect: () =>
     ipcRenderer.invoke('salesforce:disconnect') as Promise<IpcResult<SalesforceConnectionStatus>>,
   salesforceDescribeObject: (objectApiName) =>

@@ -298,6 +298,14 @@ export function registerServiceIpc(deps?: { startCapture?: (url: string) => Prom
     }),
   );
   ipcMain.handle('salesforce:status', () => toResult(() => salesforce.status()));
+  // Closing the Connections panel cancels any in-flight sign-in so
+  // the callback port is released for the next attempt.
+  ipcMain.handle('salesforce:cancel-connect', () =>
+    toResult(async () => {
+      await salesforce.cancelConnect();
+      return salesforce.status();
+    }),
+  );
   ipcMain.handle('salesforce:disconnect', () =>
     toResult(async () => {
       const target = activeTarget();

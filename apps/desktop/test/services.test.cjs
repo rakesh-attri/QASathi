@@ -241,3 +241,101 @@ test('project save validates, writes pretty JSON, and suggests a file name', asy
   assert.deepEqual(JSON.parse(files.get(saved.path)), validTestCase);
   await assert.rejects(service.save({ formatVersion: 1, name: 'x', steps: [] }), /before saving/);
 });
+
+// --- Callback server lifecycle: cancel / restart / timeout ---
+
+function fakeLoopbackFactory() {
+  const servers = [];
+  const startLoopback = async (options) => {
+    let rejectWait;
+    const server = {
+      options,
+      closed: false,
+      redirectUri: DEFAULT_REDIRECT_URI,
+      port: options.port,
+      waitForCode: () =>
+        new Promise((resolve, reject) => {
+          server.resolveWait = resolve;
+          rejectWait = reject;
+        }),
+      close: async () => {
+        if (server.closed) return;
+        server.closed = true;
+        rejectWait?.(new Error('callback server closed'));
+      },
+    };
+    servers.push(server);
+    return server;
+  };
+  return { servers, startLoopback };
+}
+
+test('cancelConnect releases the attempt so the next connect works', async () => {
+  const { servers, startLoopback } = fakeLoopbackFactory();
+  const service = new SalesforceService({
+    openExternal: async () => undefined,
+    storage: memoryStorage(),
+    fetch: tokenFetch([]),
+    startLoopback,
+  });
+
+  const first = service.connect({ clientId: 'client-123', environment: 'sandbox' });
+  const firstRejected = assert.rejects(first, /Sign-in cancelled/);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(servers.length, 1);
+  await service.cancelConnect();
+  await firstRejected;
+  assert.equal(servers[0].closed, true);
+
+  const second = service.connect({ clientId: 'client-123', environment: 'sandbox' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(servers.length, 2);
+  servers[1].resolveWait({ code: 'auth-code', state: servers[1].options.expectedState });
+  const status = await second;
+  assert.equal(status.connected, true);
+  assert.equal(servers[1].closed, true);
+});
+
+test('starting a new connect cancels the previous attempt cleanly', async () => {
+  const { servers, startLoopback } = fakeLoopbackFactory();
+  const service = new SalesforceService({
+    openExternal: async () => undefined,
+    storage: memoryStorage(),
+    fetch: tokenFetch([]),
+    startLoopback,
+  });
+
+  const first = service.connect({ clientId: 'client-123', environment: 'sandbox' });
+  const firstRejected = assert.rejects(first, /Sign-in cancelled/);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const second = service.connect({ clientId: 'client-123', environment: 'sandbox' });
+  await firstRejected;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(servers.length, 2);
+  assert.equal(servers[0].closed, true);
+  servers[1].resolveWait({ code: 'auth-code', state: servers[1].options.expectedState });
+  assert.equal((await second).connected, true);
+});
+
+test('connect timeout releases the callback port for a retry', async () => {
+  // Real loopback server on a scratch port, tiny timeout.
+  const service = new SalesforceService({
+    openExternal: async () => undefined,
+    storage: memoryStorage(),
+    fetch: tokenFetch([]),
+    connectTimeoutMs: 50,
+  });
+  const redirectUri = 'http://localhost:17171/callback';
+  await assert.rejects(
+    service.connect({ clientId: 'client-123', environment: 'sandbox', redirectUri }),
+    /Timed out waiting for Salesforce sign-in/,
+  );
+  // Port must be free again: a second attempt reaches the same timeout,
+  // not a busy-port error.
+  await assert.rejects(
+    service.connect({ clientId: 'client-123', environment: 'sandbox', redirectUri }),
+    /Timed out waiting for Salesforce sign-in/,
+  );
+  await service.cancelConnect(); // idle cancel is a no-op
+});

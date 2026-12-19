@@ -58,7 +58,10 @@ export interface SalesforceServiceDeps {
     expectedState: string;
     port: number;
     path: string;
+    timeoutMs: number;
   }) => Promise<LoopbackCallbackServer>;
+  /** How long a sign-in attempt waits for the browser callback. Default 5 minutes. */
+  connectTimeoutMs?: number;
 }
 
 export interface ConnectOptions {
@@ -90,11 +93,19 @@ const MEMORY_ONLY_WARNING =
  * OS-encrypted through TokenStorage. Tokens are never logged or sent
  * to the renderer.
  */
+interface ActiveConnectAttempt {
+  server: LoopbackCallbackServer | null;
+  cancelled: boolean;
+  /** Resolves when the attempt has fully settled and released the port. */
+  done: Promise<void>;
+}
+
 export class SalesforceService {
   readonly #deps: SalesforceServiceDeps;
   #accessToken: string | null = null;
   #connection: StoredConnection | null;
   #persisted: boolean;
+  #activeConnect: ActiveConnectAttempt | null = null;
 
   constructor(deps: SalesforceServiceDeps) {
     this.#deps = deps;
@@ -115,6 +126,18 @@ export class SalesforceService {
     };
   }
 
+  /**
+   * Cancel an in-flight sign-in attempt, releasing the callback port
+   * so the next Connect works immediately. Safe to call when idle.
+   */
+  async cancelConnect(): Promise<void> {
+    const attempt = this.#activeConnect;
+    if (!attempt) return;
+    attempt.cancelled = true;
+    await attempt.server?.close().catch(() => undefined);
+    await attempt.done;
+  }
+
   async connect(options: ConnectOptions): Promise<ConnectionStatus> {
     const clientId = options.clientId.trim();
     if (!clientId) {
@@ -122,6 +145,11 @@ export class SalesforceService {
     }
     const redirectUri = options.redirectUri?.trim() || DEFAULT_REDIRECT_URI;
     const { port, path } = parseLoopbackRedirect(redirectUri);
+
+    // A previous attempt (panel closed, browser tab abandoned) may
+    // still hold the callback port. Cancel it and wait for the port
+    // to be released before starting cleanly.
+    await this.cancelConnect();
 
     const codeVerifier = generateCodeVerifier();
     const state = generateOAuthState();
@@ -134,9 +162,30 @@ export class SalesforceService {
       scopes: ['full', 'refresh_token'],
     });
 
+    const attempt: ActiveConnectAttempt = {
+      server: null,
+      cancelled: false,
+      done: Promise.resolve(),
+    };
+    let markDone!: () => void;
+    attempt.done = new Promise<void>((resolve) => {
+      markDone = resolve;
+    });
+    this.#activeConnect = attempt;
+
     const startLoopback = this.#deps.startLoopback ?? startLoopbackCallbackServer;
-    const server = await startLoopback({ expectedState: state, port, path });
     try {
+      const server = await startLoopback({
+        expectedState: state,
+        port,
+        path,
+        timeoutMs: this.#deps.connectTimeoutMs ?? 5 * 60 * 1000,
+      });
+      attempt.server = server;
+      if (attempt.cancelled) {
+        await server.close().catch(() => undefined);
+        throw new Error('Sign-in cancelled. Connect the org again when you are ready.');
+      }
       await this.#deps.openExternal(authorizeUrl);
       const { code } = await server.waitForCode();
       const tokens = await exchangeAuthorizationCode({
@@ -161,8 +210,15 @@ export class SalesforceService {
       };
       this.#persisted = this.#deps.storage.save(this.#connection);
       return this.status();
+    } catch (error) {
+      if (attempt.cancelled) {
+        throw new Error('Sign-in cancelled. Connect the org again when you are ready.');
+      }
+      throw error;
     } finally {
-      await server.close().catch(() => undefined);
+      await attempt.server?.close().catch(() => undefined);
+      if (this.#activeConnect === attempt) this.#activeConnect = null;
+      markDone();
     }
   }
 

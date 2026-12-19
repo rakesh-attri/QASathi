@@ -685,6 +685,16 @@ function ConnectionsPanel({ connections, personas, defaultName, defaultEnvironme
     }
   };
 
+  // Closing the panel (or cancelling) must release the local
+  // callback server, or the next Connect fails on the busy port.
+  const cancelConnect = async () => {
+    await window.orgsaathi?.salesforceCancelConnect().catch(() => undefined);
+  };
+  const handleClose = () => {
+    if (connecting) void cancelConnect();
+    onClose();
+  };
+
   const disconnect = async () => {
     if (!window.orgsaathi) return;
     const result = await window.orgsaathi.salesforceDisconnect();
@@ -704,7 +714,7 @@ function ConnectionsPanel({ connections, personas, defaultName, defaultEnvironme
             <strong>Connections</strong>
             <span>Salesforce orgs this project can sign in to</span>
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close connections"><Icon d={I.x} size={16} /></button>
+          <button className="icon-btn" onClick={handleClose} aria-label="Close connections"><Icon d={I.x} size={16} /></button>
         </div>
         <div className="builder-body">
           <section className="card">
@@ -785,7 +795,18 @@ function ConnectionsPanel({ connections, personas, defaultName, defaultEnvironme
           </section>
         </div>
         <div className="builder-foot">
-          <button className="btn ghost" onClick={onClose}>Close</button>
+          <button className="btn ghost" onClick={handleClose}>Close</button>
+          {connecting && (
+            <button
+              className="btn secondary"
+              onClick={() => {
+                void cancelConnect();
+                setNotice('Sign-in cancelled. You can connect again.');
+              }}
+            >
+              Cancel sign-in
+            </button>
+          )}
           {status?.connected && (
             <button className="btn secondary" onClick={() => void disconnect()}>Disconnect</button>
           )}
