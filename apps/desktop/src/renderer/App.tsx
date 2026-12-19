@@ -48,6 +48,12 @@ import ExecutionsView, { type LiveRun, type PausedRun } from './ExecutionsView';
 import RunModePanel, { type RunMode } from './RunModePanel';
 import AiAssistantPanel from './AiAssistantPanel';
 import SettingsView from './SettingsView';
+import {
+  CUSTOM_APP_VALUE,
+  SALESFORCE_APPS,
+  salesforceAppTargetPath,
+  validateSalesforceApp,
+} from './salesforce-apps';
 import './studio.css';
 
 /* ---------- small inline icons (original, stroke style) ---------- */
@@ -283,17 +289,25 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function StepBuilderPanel({ draft, metadataNote, orgConnected, onClose, onAdd, onAddAndDo, onPrevStep, onNextStep, onRun, onStop, onSavePageObject }: {
+function StepBuilderPanel({ draft, metadataNote, notice, pageLabel, captureActive, recording, recordedCount, orgConnected, onClose, onAdd, onAddAndDo, onPrevStep, onNextStep, onRun, onStop, onSavePageObject, onToggleRecord, onReloadCapture }: {
   draft?: DraftResult | undefined;
   metadataNote?: string;
+  notice?: string;
+  pageLabel?: string;
+  captureActive: boolean | null;
+  recording: boolean;
+  recordedCount: number;
   orgConnected: boolean;
   onClose: () => void;
-  onAdd: (value: string, interaction: CaptureInteraction) => void;
+  onAdd: (value: string, interaction: CaptureInteraction, matchMode: 'equals' | 'contains') => void;
   /** Add the step and run just that step now; resolves with the result. */
   onAddAndDo: (
     value: string,
     interaction: CaptureInteraction,
+    matchMode: 'equals' | 'contains',
   ) => Promise<{ ok: boolean; message: string }>;
+  onToggleRecord: () => void;
+  onReloadCapture: () => void;
   onPrevStep: () => void;
   onNextStep: () => void;
   onRun: () => void;
@@ -308,13 +322,13 @@ function StepBuilderPanel({ draft, metadataNote, orgConnected, onClose, onAdd, o
     setDoNotice('');
     setDoError('');
   }, [draft]);
-  const addAndDo = async (value: string, interaction: CaptureInteraction) => {
+  const addAndDo = async (value: string, interaction: CaptureInteraction, matchMode: 'equals' | 'contains') => {
     if (doing) return;
     setDoing(true);
     setDoNotice('');
     setDoError('');
     try {
-      const result = await onAddAndDo(value, interaction);
+      const result = await onAddAndDo(value, interaction, matchMode);
       if (result.ok) setDoNotice(result.message);
       else setDoError(result.message);
     } catch (error) {
@@ -349,13 +363,13 @@ function StepBuilderPanel({ draft, metadataNote, orgConnected, onClose, onAdd, o
       setSavingPageObject(false);
     }
   };
-  const [value, setValue] = useState(draft?.form.interaction.value || 'New');
+  const [value, setValue] = useState(draft?.form.interaction.value || '');
   const isReference = draft?.form.fieldDetails.valueType === 'reference';
   const [interaction, setInteraction] = useState<CaptureInteraction>(
     draft?.form.interaction.type ?? 'set',
   );
   useEffect(() => {
-    setValue(draft?.form.interaction.value || 'New');
+    setValue(draft?.form.interaction.value || draft?.form.fieldDetails.picklistValues?.[0] || '');
     // Reference fields are lookups: search, then select the record.
     setInteraction(
       draft?.form.fieldDetails.valueType === 'reference' &&
@@ -372,20 +386,49 @@ function StepBuilderPanel({ draft, metadataNote, orgConnected, onClose, onAdd, o
         : interaction === 'set' && !value.trim()
           ? 'Value is required, or choose Clear to empty the field.'
           : '';
+  const [matchMode, setMatchMode] = useState<'equals' | 'contains'>('equals');
   const [aiFields, setAiFields] = useState(false);
-  const fields = ['Salutation', 'First Name', 'Last Name', 'Company', 'Email', 'Phone', 'Lead Status', 'Industry'];
+  // AI Steps only ever lists the field actually captured — never a
+  // hard-coded example field list.
+  const fields = draft?.form.fieldDetails.label ? [draft.form.fieldDetails.label] : [];
   return (
     <div className="builder-overlay">
       <aside className="builder">
         <div className="builder-head">
           <div>
             <strong>Step Builder</strong>
-            <span>Draft step from capture</span>
+            <span>Record steps from your org</span>
           </div>
-          <span className="session-pill">Session 4</span>
-          <span className="toggle on" aria-label="Capture on" />
+          <button
+            className={`record-toggle ${recording ? 'on' : ''}`}
+            aria-pressed={recording}
+            title={recording
+              ? 'Recording clicks: every button/link click adds a step. Click to stop.'
+              : 'Turn on to record navigation: every button/link click adds a step.'}
+            onClick={onToggleRecord}
+          >
+            {recording ? `● Recording (${recordedCount})` : 'Record clicks'}
+          </button>
           <button className="icon-btn" onClick={onClose} aria-label="Close Step Builder"><Icon d={I.x} size={16} /></button>
         </div>
+
+        <ol className="builder-guide">
+          <li>1 Navigate</li>
+          <li>2 Right-click a field</li>
+          <li>3 Set value or assertion</li>
+          <li>4 Add to test</li>
+        </ol>
+        <div className="capture-status" role="status">
+          {captureActive === null
+            ? 'Checking capture on this page…'
+            : captureActive
+              ? `Capture ready on this page${pageLabel ? ` — ${pageLabel}` : ''}`
+              : 'Capture not active on this page.'}
+          {captureActive === false && (
+            <button className="btn secondary small" onClick={onReloadCapture}>Reload</button>
+          )}
+        </div>
+        {notice && <p className="capture-notice" role="status">{notice}</p>}
 
         <div className="transport">
           <button aria-label="Previous step" title="Select previous step" onClick={onPrevStep}><Icon d={I.prev} size={15} /></button>
@@ -395,18 +438,42 @@ function StepBuilderPanel({ draft, metadataNote, orgConnected, onClose, onAdd, o
         </div>
 
         <div className="builder-body">
+          {!draft && (
+            <section className="card">
+              <h3>Capture a step</h3>
+              <p className="hint">
+                Right-click a field, button, or text in the org to capture a step.
+              </p>
+              <ul className="hint capture-help">
+                <li><strong>Field</strong> — set its value, or read &amp; assert it.</li>
+                <li><strong>Button / link</strong> — adds a Click step.</li>
+                <li><strong>Text</strong> — adds a check that the text is shown.</li>
+                <li><strong>Navigation</strong> — turn on <em>Record clicks</em> above, then
+                  click through the app (tabs, New, Save); each click becomes a step.</li>
+              </ul>
+              {metadataNote && <p className="hint">{metadataNote}</p>}
+            </section>
+          )}
+          {draft && (
+          <>
           <section className="card">
-            <h3>Page Structure</h3>
+            <h3>Captured from</h3>
             <Field label="Main Page">
-              <input value={draft ? `${draft.form.pageStructure.mainPage ?? 'Lead'} ${draft.form.pageStructure.screen ?? 'New'}` : 'Lead New'} readOnly />
+              <input value={[draft.form.pageStructure.mainPage, draft.form.pageStructure.screen].filter(Boolean).join(' ')} readOnly />
             </Field>
-            <Field label="Salesforce Layout"><input value="Lead Layout" readOnly /></Field>
+            {draft.form.pageStructure.modalTitle && (
+              <Field label="Dialog"><input value={draft.form.pageStructure.modalTitle} readOnly /></Field>
+            )}
           </section>
 
           <section className="card">
             <div className="card-head">
-              <h3>Field Details</h3>
-              <button className={`ai-pill ${aiFields ? 'on' : ''}`} onClick={() => setAiFields((v) => !v)}>
+              <h3>Field</h3>
+              <button
+                className={`ai-pill ${aiFields ? 'on' : ''}`}
+                title="Show the captured field for AI step drafting"
+                onClick={() => setAiFields((v) => !v)}
+              >
                 <Icon d={I.wand} size={13} /> AI Steps
               </button>
             </div>
@@ -422,8 +489,8 @@ function StepBuilderPanel({ draft, metadataNote, orgConnected, onClose, onAdd, o
               </>
             ) : (
               <>
-                <Field label="Field Name">
-                  <input value={draft ? `${draft.form.fieldDetails.label ?? ''} (${draft.form.fieldDetails.fieldApiName ?? 'unresolved'})` : 'Lead Status (Status)'} readOnly />
+                <Field label="Field">
+                  <input value={`${draft.form.fieldDetails.label ?? ''} (${draft.form.fieldDetails.fieldApiName ?? 'unresolved'})`} readOnly />
                 </Field>
                 <Field label="Value Type">
                   <select
@@ -447,27 +514,38 @@ function StepBuilderPanel({ draft, metadataNote, orgConnected, onClose, onAdd, o
                   </p>
                 )}
                 <p className="hint metadata">
-                  {draft
-                    ? `Identified from org metadata — ${draft.resolution.object}.${draft.resolution.fieldApiName} (${Math.round(draft.resolution.confidence * 100)}% confidence)`
-                    : 'Identified from org metadata — Lead.Status'}
+                  {`Identified from org metadata — ${draft.resolution.object}.${draft.resolution.fieldApiName} (${Math.round(draft.resolution.confidence * 100)}% confidence)`}
                 </p>
-                {draft && <p className="hint">{draft.description}</p>}
+                <p className="hint">{draft.description}</p>
                 {metadataNote && <p className="hint">{metadataNote}</p>}
               </>
             )}
           </section>
 
           <section className="card">
-            <h3>Interaction Type</h3>
-            <Field label="Interaction">
-              <select value={interaction} onChange={(e) => setInteraction(e.target.value as CaptureInteraction)}>
-                <option value="set">Set</option>
-                {isReference && <option value="lookup">Set (Lookup)</option>}
-                <option value="clear">Clear</option>
+            <h3>Action</h3>
+            <Field label="Action">
+              <select aria-label="Action" value={interaction} onChange={(e) => setInteraction(e.target.value as CaptureInteraction)}>
+                <option value="set">Set value</option>
+                {isReference && <option value="lookup">Set value (lookup search)</option>}
+                <option value="clear">Clear value</option>
                 <option value="click">Click</option>
-                <option value="assert">Read / Assert</option>
+                <option value="assert">Read &amp; Assert (check value)</option>
               </select>
             </Field>
+            {interaction === 'assert' && (
+              <>
+                <Field label="Check">
+                  <select aria-label="Match" value={matchMode} onChange={(e) => setMatchMode(e.target.value as 'equals' | 'contains')}>
+                    <option value="equals">Equals</option>
+                    <option value="contains">Contains</option>
+                  </select>
+                </Field>
+                <p className="hint">
+                  Assertion: the run fails if the value does not {matchMode === 'equals' ? 'equal' : 'contain'} the expected value below.
+                </p>
+              </>
+            )}
             <Field label={interaction === 'assert' ? 'Expected value' : interaction === 'lookup' ? 'Search text / select value' : 'Value'}>
               {draft?.form.fieldDetails.picklistValues?.length ? (
                 <select value={value} onChange={(e) => setValue(e.target.value)}>
@@ -476,16 +554,14 @@ function StepBuilderPanel({ draft, metadataNote, orgConnected, onClose, onAdd, o
                   ))}
                 </select>
               ) : (
-                <input value={value} onChange={(e) => setValue(e.target.value)} />
+                <input aria-label={interaction === 'assert' ? 'Expected value' : 'Value'} value={value} onChange={(e) => setValue(e.target.value)} />
               )}
             </Field>
             {valueError && <p className="field-error" role="alert">{valueError}</p>}
-            <div className="radio-row">
-              <label><input type="radio" name="after" defaultChecked /> Tab off field</label>
-              <label><input type="radio" name="after" /> Press enter</label>
-            </div>
           </section>
 
+          </>
+          )}
           <section className="card">
             <h3>Page Object</h3>
             <p className="hint">
@@ -511,8 +587,6 @@ function StepBuilderPanel({ draft, metadataNote, orgConnected, onClose, onAdd, o
             {pageObjectError && <p className="field-error" role="alert">{pageObjectError}</p>}
           </section>
 
-          <section className="card collapsed"><h3>Waits</h3><Icon d={I.chevron} size={14} /></section>
-          <section className="card collapsed"><h3>Options</h3><Icon d={I.chevron} size={14} /></section>
         </div>
 
         {(doNotice || doError) && (
@@ -521,8 +595,12 @@ function StepBuilderPanel({ draft, metadataNote, orgConnected, onClose, onAdd, o
             {doError && <p className="field-error" role="alert">{doError}</p>}
           </div>
         )}
+        <p className="hint builder-foot-hint">
+          <strong>Add to test</strong> puts the step in your checklist.
+          <strong> Add &amp; Do</strong> also runs just this step in the org now, so you can see it work.
+        </p>
         <div className="builder-foot">
-          <button className="btn ghost" onClick={onClose}>Cancel</button>
+          <button className="btn ghost" title="Close Step Builder without adding" onClick={onClose}>Cancel</button>
           <button
             className="btn secondary"
             disabled={!draft || Boolean(valueError) || doing}
@@ -531,9 +609,9 @@ function StepBuilderPanel({ draft, metadataNote, orgConnected, onClose, onAdd, o
                 ? 'Capture a field first: right-click a field in your org'
                 : valueError || 'Add this step to the checklist'
             }
-            onClick={() => onAdd(value, interaction)}
+            onClick={() => onAdd(value, interaction, matchMode)}
           >
-            Add
+            Add to test
           </button>
           <button
             className="btn primary"
@@ -546,7 +624,7 @@ function StepBuilderPanel({ draft, metadataNote, orgConnected, onClose, onAdd, o
                     ? 'Add this step and run just this step in your org now'
                     : 'Add this step and run it — needs a connected org')
             }
-            onClick={() => void addAndDo(value, interaction)}
+            onClick={() => void addAndDo(value, interaction, matchMode)}
           >
             {doing ? 'Running step…' : 'Add & Do'}
           </button>
@@ -1282,6 +1360,98 @@ function ProjectsHome({ workspace, notice, onCreate, onOpen, onRemoveRecent }: {
 
 /* Electron does not implement window.prompt (it returns null without
    showing anything), so name entry must be an in-app dialog. */
+
+type CreateTestDialogState = {
+  id?: number;
+  folders: string[];
+  initialFolder: string;
+  onSubmit: (name: string, folder: string, salesforceApp: string) => Promise<string | null>;
+};
+
+/**
+ * New test case dialog: name, folder, and the Salesforce app the
+ * Step Builder opens for this test (Sales / Service / Marketing /
+ * custom app developer name / org home).
+ */
+function CreateTestDialog({ dialog, onClose }: {
+  dialog: CreateTestDialogState;
+  onClose: (id?: number) => void;
+}) {
+  const dialogId = dialog.id;
+  const [name, setName] = useState('');
+  const [folder, setFolder] = useState(dialog.initialFolder);
+  const [appChoice, setAppChoice] = useState('');
+  const [customApp, setCustomApp] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (!name.trim()) { setError('Test case name is required.'); return; }
+    const app = appChoice === CUSTOM_APP_VALUE ? customApp.trim() : appChoice;
+    if (appChoice === CUSTOM_APP_VALUE && !app) {
+      setError('Custom app developer name is required, or choose a standard app.');
+      return;
+    }
+    const appError = validateSalesforceApp(app);
+    if (appError) { setError(appError); return; }
+    setBusy(true);
+    const err = await dialog.onSubmit(name.trim(), folder, app);
+    setBusy(false);
+    if (err) setError(err); else onClose(dialogId);
+  };
+  return (
+    <div className="builder-overlay dialog-overlay" role="dialog" aria-modal="true" aria-label="New test case">
+      <form className="name-dialog" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        <div className="builder-head">
+          <div><strong>New test case</strong></div>
+          <button type="button" className="icon-btn" aria-label="Close dialog" onClick={() => onClose(dialogId)}>
+            <Icon d={I.x} size={16} />
+          </button>
+        </div>
+        <div className="name-dialog-body">
+          <Field label="Test case name">
+            <input value={name} onChange={(e) => setName(e.target.value)} autoFocus aria-label="Test case name" />
+          </Field>
+          <Field label="Folder">
+            <select value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="Folder">
+              <option value="">Project root</option>
+              {dialog.folders.map((f) => <option key={f} value={f}>{f}</option>)}
+            </select>
+          </Field>
+          <Field label="Salesforce app">
+            <select value={appChoice} onChange={(e) => setAppChoice(e.target.value)} aria-label="Salesforce app">
+              {SALESFORCE_APPS.map((option) => (
+                <option key={option.value || 'home'} value={option.value}>{option.label}</option>
+              ))}
+              <option value={CUSTOM_APP_VALUE}>Custom app…</option>
+            </select>
+          </Field>
+          {appChoice === CUSTOM_APP_VALUE && (
+            <Field label="Custom app developer name">
+              <input
+                value={customApp}
+                onChange={(e) => setCustomApp(e.target.value)}
+                placeholder="For example My_Console"
+                aria-label="Custom app developer name"
+              />
+            </Field>
+          )}
+          <p className="hint">
+            The Step Builder opens directly in this app when you record this test.
+            You can change it later in Test Settings.
+          </p>
+          {error && <p className="hint dialog-error" role="alert">{error}</p>}
+        </div>
+        <div className="builder-foot">
+          <button type="button" className="btn ghost" onClick={() => onClose(dialogId)}>Cancel</button>
+          <button type="submit" className="btn primary" disabled={busy}>
+            {busy ? 'Working…' : 'Create test'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 type NameDialogState = {
   id?: number;
   title: string;
@@ -1383,6 +1553,11 @@ export default function App() {
   const [metadata, setMetadata] = useState<MetadataObjectPayload[]>([]);
   const [metadataStatus, setMetadataStatus] = useState<MetadataStatus | null>(null);
   const [captureMetadataNote, setCaptureMetadataNote] = useState('');
+  const [captureNotice, setCaptureNotice] = useState('');
+  const [capturePageLabel, setCapturePageLabel] = useState('');
+  const [captureActive, setCaptureActive] = useState<boolean | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [recordedCount, setRecordedCount] = useState(0);
   const [runHistory, setRunHistory] = useState<RunRecord[]>([]);
   const [liveRuns, setLiveRuns] = useState<LiveRun[]>([]);
   const [pausedRuns, setPausedRuns] = useState<PausedRun[]>([]);
@@ -1413,6 +1588,7 @@ export default function App() {
   const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
   const openNameDialog = (dialog: NameDialogState) =>
     setNameDialog({ ...dialog, id: Date.now() + Math.random() });
+  const [createTestDialog, setCreateTestDialog] = useState<CreateTestDialogState | null>(null);
   const [treeTab, setTreeTab] = useState<'all' | 'recent' | 'favourites'>('all');
   const [treeSearch, setTreeSearch] = useState('');
   const [editorTab, setEditorTab] = useState<'settings' | 'assertions' | 'data' | 'variables' | 'testSettings' | 'dataFactory'>('settings');
@@ -1616,10 +1792,13 @@ export default function App() {
     return undefined;
   };
 
-  const createTestIn = async (folder: string, name: string): Promise<string | null> => {
+  const createTestIn = async (folder: string, name: string, salesforceApp = ''): Promise<string | null> => {
     if (!window.orgsaathi) return 'Creating tests runs in the desktop app.';
     const result = await window.orgsaathi.treeCreateTest(
-      folder, name, activeProfile?.connection ?? settings.defaultConnectionName,
+      folder, name,
+      activeProfile?.connection || settings.defaultConnectionName ||
+        personas.find((persona) => persona.active)?.name || '',
+      salesforceApp,
     );
     if (!result.ok) return result.error;
     setProjectTree(result.value);
@@ -1642,22 +1821,41 @@ export default function App() {
     return null;
   };
 
+  const projectFolders = (): string[] => {
+    const out: string[] = [];
+    const walk = (nodes: ProjectTreeNode[]) => {
+      for (const node of nodes) {
+        if (node.kind === 'folder') {
+          out.push(node.path);
+          if (node.children) walk(node.children);
+        }
+      }
+    };
+    walk(projectTree);
+    return out;
+  };
+
+  const openCreateTest = (initialFolder: string) => {
+    setCreateTestDialog({
+      id: Date.now() + Math.random(),
+      folders: projectFolders(),
+      initialFolder,
+      onSubmit: (name, folder, salesforceApp) => createTestIn(folder, name, salesforceApp),
+    });
+  };
+
   const treeAction = async (
     action: 'rename' | 'duplicate' | 'delete' | 'new-test' | 'new-folder',
     node: ProjectTreeNode,
   ) => {
     if (!window.orgsaathi) { setProjectNotice('Project actions run in the desktop app.'); return; }
     if (action === 'new-test') {
-      openNameDialog({
-        title: 'New test case', label: 'Test case name', initial: 'Untitled test',
-        confirmLabel: 'Create test',
-        onSubmit: (name) => createTestIn(node.path, name),
-      });
+      openCreateTest(node.path);
       return;
     }
     if (action === 'new-folder') {
       openNameDialog({
-        title: 'New folder', label: 'Folder name', initial: 'New folder',
+        title: 'New folder', label: 'Folder name', initial: '',
         confirmLabel: 'Create folder',
         onSubmit: (name) => createFolderIn(node.path, name),
       });
@@ -1700,16 +1898,12 @@ export default function App() {
   };
 
   const newRootTest = () => {
-    openNameDialog({
-      title: 'New test case', label: 'Test case name', initial: 'Untitled test',
-      confirmLabel: 'Create test',
-      onSubmit: (name) => createTestIn('', name),
-    });
+    openCreateTest('');
   };
 
   const newRootFolder = () => {
     openNameDialog({
-      title: 'New folder', label: 'Folder name', initial: 'New folder',
+      title: 'New folder', label: 'Folder name', initial: '',
       confirmLabel: 'Create folder',
       onSubmit: (name) => createFolderIn('', name),
     });
@@ -1840,9 +2034,18 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!window.orgsaathi) return;
-    return window.orgsaathi.onCaptureSnapshot((raw) => {
+    const handleSnapshot = (raw: unknown) => {
       const snapshot = raw as ElementSnapshot;
+      setBuilderOpen(true);
+      if (snapshot.captureKind === 'empty') {
+        // Never silent: tell the user what to right-click instead.
+        setCaptureDraft(undefined);
+        setCaptureNotice(
+          'Nothing captured there. Right-click a field, button, or text to capture a step.',
+        );
+        return;
+      }
+      setCaptureNotice('');
       // Only real fetched org metadata is used; before the first
       // connect/fetch the field stays unresolved rather than guessing
       // from bundled dummy metadata.
@@ -1857,9 +2060,86 @@ export default function App() {
       setCaptureSnapshot(snapshot);
       setCaptureResolution(resolution);
       setCaptureDraft(buildDraftStep(snapshot, resolution, orgMetadata));
-      setBuilderOpen(true);
+      const ctx = snapshot.pageContext;
+      setCapturePageLabel(
+        [ctx.objectApiName, ctx.screen].filter(Boolean).join(' ') || ctx.title || '',
+      );
+    };
+    const offSnapshot = window.orgsaathi?.onCaptureSnapshot(handleSnapshot);
+    // Same seam for mock pages / smoke tests driving capture directly.
+    const onDomSnapshot = (event: Event) =>
+      handleSnapshot((event as CustomEvent<unknown>).detail);
+    window.addEventListener('orgsaathi:capture-snapshot', onDomSnapshot);
+    const offContext = window.orgsaathi?.onCapturePageContext((raw) => {
+      const ctx = raw as { objectApiName?: string; screen?: string; title?: string };
+      setCapturePageLabel(
+        [ctx.objectApiName, ctx.screen].filter(Boolean).join(' ') || ctx.title || '',
+      );
+      setCaptureActive(true);
     });
+    return () => {
+      offSnapshot?.();
+      offContext?.();
+      window.removeEventListener('orgsaathi:capture-snapshot', onDomSnapshot);
+    };
   }, [metadata]);
+
+  // Capture status: poll the embedded page while the builder is open.
+  useEffect(() => {
+    if (!builderOpen || !window.orgsaathi) return;
+    let live = true;
+    const ping = () => {
+      void window.orgsaathi!.capturePing().then((result) => {
+        if (live && result.ok) setCaptureActive(result.value.active);
+      });
+    };
+    ping();
+    const timer = setInterval(ping, 3000);
+    return () => { live = false; clearInterval(timer); };
+  }, [builderOpen]);
+
+  const toggleRecording = async () => {
+    const next = !recording;
+    setRecording(next);
+    if (next) setRecordedCount(0);
+    setCaptureNotice(
+      next
+        ? 'Recording clicks: click through the org (tabs, New, Save) and each click becomes a step.'
+        : 'Recording stopped.',
+    );
+    await window.orgsaathi?.captureSetRecord(next);
+  };
+
+  // Recorded navigation clicks append ui.click steps immediately.
+  useEffect(() => {
+    if (!recording) return;
+    const handle = (raw: unknown) => {
+      const detail = raw as { label?: string };
+      const label = (detail.label ?? '').trim();
+      if (!label) return;
+      ensureTest();
+      const id = `record-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const step: UiStep = {
+        id,
+        core: { id, type: 'ui.click', label } as CoreStep,
+        status: 'pending',
+      };
+      setSteps((cur) => [...cur, step]);
+      setSelectedId(id);
+      setRecordedCount((cur) => cur + 1);
+      setCaptureNotice(`Recorded step: Click "${label}"`);
+      setBuilderOpen(true);
+    };
+    const off = window.orgsaathi?.onRecordClick(handle);
+    const onDom = (event: Event) => handle((event as CustomEvent<unknown>).detail);
+    window.addEventListener('orgsaathi:record-click', onDom);
+    return () => {
+      off?.();
+      window.removeEventListener('orgsaathi:record-click', onDom);
+    };
+    // ensureTest is stable enough for this subscription's lifetime.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recording]);
 
   const refreshMetadata = async () => {
     if (!window.orgsaathi) return;
@@ -1899,7 +2179,7 @@ export default function App() {
   const openBuilder = async () => {
     setBuilderOpen(true);
     if (!window.orgsaathi) return;
-    const result = await window.orgsaathi.openCaptureOrg('/lightning/page/home');
+    const result = await window.orgsaathi.openCaptureOrg(salesforceAppTargetPath(currentTest?.salesforceApp));
     if (!result.ok) setProjectNotice(result.error);
   };
 
@@ -1925,10 +2205,11 @@ export default function App() {
   const addCaptureDraft = (
     value: string,
     interaction: CaptureInteraction,
+    matchMode: 'equals' | 'contains' = 'equals',
   ): { step: UiStep; screenCore: CoreStep; saved: Promise<boolean> } | null => {
     ensureTest();
     if (!captureDraft) return null;
-    const step = draftToUiStep(captureDraft, value, false, interaction);
+    const step = draftToUiStep(captureDraft, value, false, interaction, matchMode);
     const existingScreen = steps.find((s) => s.core.type === 'ui.screen');
     const object =
       captureDraft.form.pageStructure.mainPage ??
@@ -2160,8 +2441,9 @@ export default function App() {
   const addCaptureDraftAndDo = async (
     value: string,
     interaction: CaptureInteraction,
+    matchMode: 'equals' | 'contains' = 'equals',
   ): Promise<{ ok: boolean; message: string }> => {
-    const added = addCaptureDraft(value, interaction);
+    const added = addCaptureDraft(value, interaction, matchMode);
     if (!added) {
       return {
         ok: false,
@@ -2821,7 +3103,7 @@ export default function App() {
     openNameDialog({
       title: 'Group steps',
       label: 'Group name',
-      initial: 'New group',
+      initial: '',
       confirmLabel: 'Group steps',
       onSubmit: async (name) => {
         const result = groupSteps(steps, validCheckedIds, name);
@@ -3145,6 +3427,7 @@ export default function App() {
             <TestSettingsPanel
               description={currentTest.description ?? ''}
               connection={currentTest.connection ?? ''}
+              salesforceApp={currentTest.salesforceApp ?? ''}
               connectionNames={connectionNames}
               extras={currentTest as unknown as TestExtras}
               validation={validationContext}
@@ -3521,13 +3804,21 @@ export default function App() {
         );
       })()}
       {nameDialog && <NameDialog key={nameDialog.id} dialog={nameDialog} onClose={(id) => setNameDialog((cur) => (cur && cur.id === id ? null : cur))} />}
+      {createTestDialog && <CreateTestDialog key={createTestDialog.id} dialog={createTestDialog} onClose={(id) => setCreateTestDialog((cur) => (cur && cur.id === id ? null : cur))} />}
       {builderOpen && (
         <StepBuilderPanel
           draft={captureDraft}
           metadataNote={captureMetadataNote}
+          notice={captureNotice}
+          pageLabel={capturePageLabel}
+          captureActive={captureActive}
+          recording={recording}
+          recordedCount={recordedCount}
           orgConnected={orgConnected}
           onClose={closeBuilder}
-          onAdd={(value, interaction) => { addCaptureDraft(value, interaction); }}
+          onToggleRecord={() => void toggleRecording()}
+          onReloadCapture={() => void window.orgsaathi?.captureReload()}
+          onAdd={(value, interaction, matchMode) => { addCaptureDraft(value, interaction, matchMode); }}
           onAddAndDo={addCaptureDraftAndDo}
           onPrevStep={() => moveStepSelection(-1)}
           onNextStep={() => moveStepSelection(1)}

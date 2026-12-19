@@ -254,9 +254,9 @@ export function registerStudioIpc(deps: {
   );
   ipcMain.handle(
     'tree:create-test',
-    (_event, folderRel: string, name: string, connection: string) =>
+    (_event, folderRel: string, name: string, connection: string, salesforceApp?: string) =>
       toResult(() => {
-        const nodes = requireContext().tree.createTest(folderRel, name, connection);
+        const nodes = requireContext().tree.createTest(folderRel, name, connection, salesforceApp ?? '');
         deps.onTestChanged?.(
           'test.created',
           `Test created: ${name}${folderRel ? ` in ${folderRel}` : ''}.`,

@@ -349,11 +349,41 @@ test('New test dialog creates and opens the test', { skip }, async () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     return input.value;
   })()`);
+  // Dialog asks folder + Salesforce app; choose Sales.
+  const dialogFields = await cdp.eval(`(() => {
+    const folder = document.querySelector('.name-dialog select[aria-label="Folder"]');
+    const app = document.querySelector('.name-dialog select[aria-label="Salesforce app"]');
+    if (!folder || !app) return null;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+    setter.call(app, 'standard__Sales');
+    app.dispatchEvent(new Event('change', { bubbles: true }));
+    return { folderOptions: [...folder.options].map(o => o.textContent),
+             appOptions: [...app.options].map(o => o.textContent), appValue: app.value };
+  })()`);
+  assert.ok(dialogFields, 'create dialog has Folder and Salesforce app selects');
+  assert.ok(dialogFields.folderOptions.includes('Project root'));
+  assert.ok(dialogFields.appOptions.includes('Sales'));
+  assert.ok(dialogFields.appOptions.includes('Service'));
+  assert.equal(dialogFields.appValue, 'standard__Sales');
   await clickAndExpect('Create test submit', clickText('Create test'), 'Smoke Lead Test');
   await waitFor(async () => (await cdp.eval(`!document.querySelector('.name-dialog')`)) || null,
     'create dialog to close', 15000);
   const dialogGone = await cdp.eval(`!document.querySelector('.name-dialog')`);
   assert.equal(dialogGone, true, 'dialog closes after create');
+  // Chosen app is stored on the test and shown in Test Settings.
+  await waitFor(async () => {
+    await cdp.eval(`(() => {
+      const tab = [...document.querySelectorAll('button.tab')]
+        .find(e => (e.innerText || '').trim() === 'Test Settings');
+      if (tab) tab.click();
+      return Boolean(tab);
+    })()`);
+    return (await bodyHas('Salesforce App')) || null;
+  }, 'Test Settings app field', 20000);
+  const storedApp = await cdp.eval(
+    `document.querySelector('select[aria-label="Salesforce app"]')?.value`);
+  assert.equal(storedApp, 'standard__Sales', 'Sales app stored on created test');
+  await clickAndExpect('Step Settings tab back', clickText('Step Settings'), 'Smoke Lead Test');
 });
 
 test('New folder dialog creates a folder', { skip }, async () => {
@@ -1163,7 +1193,7 @@ test('Add & Do and Run step state logic without a capture or org', { skip }, asy
   const buttons = await cdp.eval(`(() => {
     const byText = (t) => [...document.querySelectorAll('.builder-foot button')]
       .find(e => (e.innerText || '').trim() === t);
-    const add = byText('Add');
+    const add = byText('Add to test');
     const addAndDo = byText('Add & Do');
     return {
       add: add ? { disabled: add.disabled, title: add.title } : null,
@@ -1514,20 +1544,70 @@ test('Step Builder: Save field to Page Object disabled without a draft; IPC save
   await waitFor(async () => (await bodyHas('All Tests')) || null, 'back to Studio', 20000);
 });
 
+
+test('Step Builder: right-click field/button/text/empty, assertion, record clicks', { skip }, async () => {
+  const dispatch = (snapshot) => cdp.eval(
+    `window.dispatchEvent(new CustomEvent('orgsaathi:capture-snapshot', { detail: ${JSON.stringify(snapshot)} })); 'sent'`);
+  const base = { componentAncestry: [], pageContext: { objectApiName: 'Account', screen: 'List' } };
+  // Empty area: visible notice, never silent.
+  await dispatch({ ...base, captureKind: 'empty', tagName: 'div' });
+  await waitFor(async () => (await bodyHas('Right-click a field, button, or text')) || null,
+    'empty right-click notice', 15000);
+  assert.equal(await bodyHas('1 Navigate'), true, 'guidance strip');
+  assert.equal(await bodyHas('Record clicks'), true, 'record toggle');
+  // Button: click draft.
+  await dispatch({ ...base, captureKind: 'button', tagName: 'button', label: 'New', text: 'New' });
+  await waitFor(async () => (await bodyHas('Click the New button')) || null, 'button draft', 15000);
+  // Text: assert-message draft with expected text.
+  await dispatch({ ...base, captureKind: 'text', tagName: 'span', label: 'Acme Corp', text: 'Acme Corp' });
+  await waitFor(async () => (await bodyHas('Check the text "Acme Corp" is shown')) || null,
+    'text assert draft', 15000);
+  // Field: set value, then Read & Assert shows Expected + Equals/Contains.
+  await dispatch({ ...base, captureKind: 'field', tagName: 'input', label: 'Account Name',
+    pageContext: { objectApiName: 'Account', screen: 'New' } });
+  await waitFor(async () => (await bodyHas('Account Name')) || null, 'field draft', 15000);
+  await cdp.eval(`(() => {
+    const sel = document.querySelector('.builder select[aria-label="Action"]');
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+    setter.call(sel, 'assert');
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    return sel.value;
+  })()`);
+  await waitFor(async () => (await bodyHas('Expected value')) || null, 'expected value label', 15000);
+  assert.equal(await bodyHas('Equals'), true);
+  assert.equal(await bodyHas('Contains'), true);
+  assert.equal(await bodyHas('Assertion:'), true, 'assertion explained');
+  assert.equal(await bodyHas('Add to test'), true);
+  assert.equal(await bodyHas('Add & Do'), true);
+  // Record mode: toggle on, recorded click becomes a step with notice.
+  await clickAndExpect('Record clicks on', clickText('Record clicks'), 'Recording clicks');
+  await cdp.eval(
+    `window.dispatchEvent(new CustomEvent('orgsaathi:record-click', { detail: { label: 'Accounts' } })); 'sent'`);
+  await waitFor(async () => (await bodyHas('Recorded step: Click "Accounts"')) || null,
+    'recorded click notice', 15000);
+  await cdp.eval(clickText('Recording (1)'));
+  await wait(600);
+  await cdp.eval(clickLabel('Close Step Builder'));
+  await wait(600);
+});
+
 test('capture draft maps reference fields to lookup steps', { skip: false }, () => {
   const data = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'data.ts'), 'utf8');
   assert.match(data, /valueType === 'reference'/);
   assert.match(data, /type: 'ui\.lookup'/);
   assert.match(data, /searchText: value/);
   const app = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'App.tsx'), 'utf8');
-  assert.match(app, /Set \(Lookup\)/);
+  assert.match(app, /Set value \(lookup search\)/);
   assert.match(app, /Search text is required/);
 });
 
-test('Step Builder target is Lightning home, not Leads', { skip: false }, () => {
+test('Step Builder opens the test Salesforce app, never Leads by default', { skip: false }, () => {
   const app = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'App.tsx'), 'utf8');
-  assert.match(app, /openCaptureOrg\('\/lightning\/page\/home'\)/);
+  assert.match(app, /salesforceAppTargetPath\(currentTest\?\.salesforceApp\)/);
   assert.doesNotMatch(app, /openCaptureOrg\('\/lightning\/o\/Lead/);
+  const apps = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'salesforce-apps.ts'), 'utf8');
+  assert.match(apps, /standard__Sales/);
+  assert.match(apps, /\/lightning\/page\/home/);
 });
 
 test('Add & Do runs one step through runner IPC, never fakes a pass', { skip: false }, () => {

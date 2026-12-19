@@ -7,7 +7,7 @@ export interface DraftStep {
   type:
     | "ui.setField" | "ui.click" | "ui.assert" | "ui.lookup" | "ui.select"
     | "ui.multiSelect" | "ui.datePicker" | "ui.setChecked" | "ui.fileUpload"
-    | "ui.selectTab" | "ui.tableRowAssert";
+    | "ui.selectTab" | "ui.tableRowAssert" | "assert.message";
   object?: string;
   field?: string;
   label?: string;
@@ -97,14 +97,14 @@ export function buildDraftStep(
   const clickable = isClickable(snapshot);
   const interaction: InteractionType =
     opts.interaction ??
-    (lwc.kind === "datatable"
+    (snapshot.captureKind === "text" || lwc.kind === "datatable"
       ? "assert"
       : clickable
         ? "click"
         : snapshot.readOnly
           ? "assert"
           : "set");
-  const value = opts.value ?? snapshot.value ?? "";
+  const value = opts.value ?? snapshot.value ?? (snapshot.captureKind === "text" ? (snapshot.text ?? snapshot.label ?? "") : "");
 
   let picklistValues: string[] | undefined;
   if (metadata && resolution.object && resolution.fieldApiName) {
@@ -118,6 +118,18 @@ export function buildDraftStep(
 
   let step: DraftStep;
   let description: string;
+  if (snapshot.captureKind === "text") {
+    const text = (snapshot.text ?? snapshot.label ?? "").trim();
+    step = {
+      type: "assert.message",
+      label: text || undefined,
+      expected: opts.expected ?? text,
+      needsRepair: !text || undefined,
+    };
+    description = text
+      ? `Check the text "${text}" is shown`
+      : "Check text is shown (text needs confirming)";
+  } else
   if (lwc.kind === "tab") {
     step = {
       type: "ui.selectTab",
@@ -220,7 +232,9 @@ export function buildDraftStep(
     interaction: {
       type: interaction,
       options:
-        lwc.kind === "datatable"
+        snapshot.captureKind === "text"
+          ? ["assert"]
+          : lwc.kind === "datatable"
           ? ["assert"]
           : clickable
             ? ["click"]

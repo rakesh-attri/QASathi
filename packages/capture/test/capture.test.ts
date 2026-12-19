@@ -176,3 +176,22 @@ test("object-prefixed UI label resolves to bare metadata label", () => {
   assert.equal(result.status, "resolved");
   assert.equal(result.fieldApiName, "Status");
 });
+
+test("collector suppresses native menu and classifies every right-click", () => {
+  assert.match(COLLECTOR_SCRIPT, /preventDefault/);
+  assert.match(COLLECTOR_SCRIPT, /stopImmediatePropagation/);
+  assert.match(COLLECTOR_SCRIPT, /captureKind/);
+  assert.match(COLLECTOR_SCRIPT, /orgsaathi:record-click/);
+  assert.match(COLLECTOR_SCRIPT, /orgsaathi:page-context/);
+});
+
+test("text right-click drafts an assert-message step", () => {
+  const s = snap({
+    captureKind: "text", tagName: "span", label: "Acme Corp", text: "Acme Corp",
+  });
+  const draft = buildDraftStep(s, resolveField(s, metadata), metadata);
+  assert.equal(draft.step.type, "assert.message");
+  assert.equal(draft.step.expected, "Acme Corp");
+  assert.equal(draft.form.interaction.type, "assert");
+  assert.match(draft.description, /Check the text "Acme Corp" is shown/);
+});

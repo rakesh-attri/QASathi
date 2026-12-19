@@ -244,6 +244,7 @@ export function draftToUiStep(
   value: string,
   passed: boolean,
   interaction?: CaptureInteraction,
+  matchMode: 'equals' | 'contains' = 'equals',
 ): UiStep {
   draftCounter += 1;
   const id = `capture-${draftCounter}`;
@@ -254,6 +255,10 @@ export function draftToUiStep(
   // would lose the tab label / row and column that identify them.
   if (step.type === 'ui.selectTab') {
     const core = { id, type: 'ui.selectTab', label: step.label ?? value };
+    return { id, core: core as unknown as CoreStep, status: passed ? 'passed' : 'pending' };
+  }
+  if (step.type === 'assert.message') {
+    const core = { id, type: 'assert.message', expectedMessage: value };
     return { id, core: core as unknown as CoreStep, status: passed ? 'passed' : 'pending' };
   }
   if (step.type === 'ui.tableRowAssert') {
@@ -286,7 +291,7 @@ export function draftToUiStep(
       object: step.object ?? '',
       field: step.field ?? '',
       fieldLabel: step.label,
-      expected: value,
+      ...(matchMode === 'contains' ? { contains: value } : { expected: value }),
     };
   } else if (chosen === 'lookup' || (chosen === 'set' && isReference)) {
     // Reference fields are lookups: search text first, then select the

@@ -779,6 +779,12 @@ export interface TestCase {
   description?: string;
   /** Default connection name for steps that do not name one. */
   connection?: string;
+  /**
+   * Salesforce Lightning app developer name this test records/runs in
+   * (for example "standard__Sales" or a custom app name). The Step
+   * Builder opens directly in this app. Absent means org home.
+   */
+  salesforceApp?: string;
   /** Initial variables available to every step. */
   variables?: Record<string, ScalarValue>;
   /**

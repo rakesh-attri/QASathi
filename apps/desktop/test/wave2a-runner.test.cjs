@@ -199,7 +199,7 @@ test('Add & Do single-step run works; empty/invalid tests fail readably', async 
   });
   assert.equal(record.status, 'passed');
   assert.equal(record.results.find((r) => r.stepId === 'step-9').status, 'passed');
-  assert.deepEqual(calls, ['set:LastName=Sharma']);
+  assert.deepEqual(calls, ['connect:QA Org', 'set:LastName=Sharma']);
 
   await assert.rejects(
     () => service.start({ testCase: { formatVersion: 1, name: 'Empty', steps: [] } }),

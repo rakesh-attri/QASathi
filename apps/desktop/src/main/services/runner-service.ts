@@ -518,7 +518,7 @@ export class RunnerService {
     try {
       drivers = this.#deps.createDrivers
         ? await this.#deps.createDrivers(session, screenshotDir, screenshotDir)
-        : await this.#defaultDrivers(session, screenshotDir, request.recordVideo !== false);
+        : await this.#defaultDrivers(session, screenshotDir, request.recordVideo !== false, request.testCase.salesforceApp);
       if (request.screenshotOnFailure === false && !request.screenshotEveryStep) {
         // Settings default off: failure screenshots are not captured.
         delete drivers.ui.screenshot;
@@ -611,6 +611,21 @@ export class RunnerService {
           });
         },
       };
+      // Tests recorded with Record clicks may have no explicit
+      // Connect step; sign the UI driver in before UI steps run
+      // instead of clicking on a blank page until timeout.
+      const flatTypes: string[] = [];
+      const collect = (list: Array<Record<string, unknown>>) => {
+        for (const s of list) {
+          flatTypes.push(String(s.type));
+          if (Array.isArray(s.children)) collect(s.children as Array<Record<string, unknown>>);
+        }
+      };
+      collect(request.testCase.steps as Array<Record<string, unknown>>);
+      if (!flatTypes.includes('salesforce.connect') &&
+          flatTypes.some((t) => t.startsWith('ui.') || t === 'assert.message')) {
+        await drivers.ui.connect?.(request.testCase.connection ?? session.connectionName ?? '');
+      }
       const report = this.#deps.runEngine
         ? await this.#deps.runEngine(request.testCase, engineDrivers, options)
         : await this.#defaultEngine(request.testCase, engineDrivers, options);
@@ -1268,7 +1283,7 @@ export class RunnerService {
     );
   }
 
-  async #defaultDrivers(session: RunnerSession, screenshotDir: string, recordVideo = true): Promise<RunnerDrivers> {
+  async #defaultDrivers(session: RunnerSession, screenshotDir: string, recordVideo = true, salesforceApp?: string): Promise<RunnerDrivers> {
     const runnerModule = await importEsm('@orgsaathi/runner');
     const salesforceModule = await importEsm('@orgsaathi/salesforce');
     // The Runner's own API driver covers every API step type (CRUD,
@@ -1287,9 +1302,16 @@ export class RunnerService {
     // Chromium, no Playwright Chromium extraResources bundle is needed
     // (or shipped) for the desktop app; the playwright-driver package
     // serves the CLI, not the desktop Runner.
+    // Open directly in the test's Salesforce app, like Step Builder.
+    let frontDoorUrl = session.frontDoorUrl;
+    if (salesforceApp && /^[A-Za-z][A-Za-z0-9_]*(__[A-Za-z][A-Za-z0-9_]*)?$/.test(salesforceApp)) {
+      const url = new URL(frontDoorUrl);
+      url.searchParams.set('retURL', `/lightning/app/${salesforceApp}`);
+      frontDoorUrl = url.toString();
+    }
     const ui = new ElectronUiDriver({
       baseUrl: session.instanceUrl,
-      frontDoorUrl: session.frontDoorUrl,
+      frontDoorUrl,
       screenshotDir,
     }) as unknown as RunnerDrivers['ui'];
     // Frame-capture video in #executeOnce supersedes the embedded

@@ -439,3 +439,13 @@ input, select { font: inherit; }
 .files-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .files-table th, .files-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
 .files-table th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+
+.builder-guide { display:flex; gap:6px; list-style:none; margin:10px 16px 0; padding:0; flex-wrap:wrap; }
+.builder-guide li { font-size:11px; font-weight:600; padding:4px 8px; border-radius:999px; background:var(--surface-muted, #eef4f2); }
+.capture-status { display:flex; align-items:center; gap:8px; margin:8px 16px 0; font-size:12px; }
+.capture-notice { margin:8px 16px 0; padding:8px 10px; border-radius:8px; background:#fff7e6; font-size:12px; }
+.capture-help { padding-left:16px; line-height:1.5; }
+.record-toggle { border:1px solid rgba(255,255,255,.4); background:transparent; color:#fff; border-radius:999px; padding:5px 10px; font-size:12px; cursor:pointer; }
+.record-toggle.on { background:#b42318; border-color:#b42318; }
+.builder-foot-hint { margin:8px 16px 0; }
+.btn.small { padding:3px 10px; font-size:12px; }

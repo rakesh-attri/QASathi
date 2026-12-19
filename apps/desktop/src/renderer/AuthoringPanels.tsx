@@ -5,6 +5,11 @@ import {
   type ValidationContext,
   type VariableUse,
 } from './authoring';
+import {
+  CUSTOM_APP_VALUE,
+  SALESFORCE_APPS,
+  validateSalesforceApp,
+} from './salesforce-apps';
 
 /** Extra test-file authoring fields Studio stores alongside the steps. */
 export interface CallableParameter {
@@ -169,14 +174,18 @@ export function VariablesPanel({ testVariables, uses, profileName, profileVariab
  * Test settings: setup / teardown test pickers and the callable
  * parameters (inputs / outputs) other tests use when calling this one.
  */
-export function TestSettingsPanel({ description, connection, connectionNames, extras, validation, onChange }: {
+export function TestSettingsPanel({ description, connection, salesforceApp, connectionNames, extras, validation, onChange }: {
   description: string;
   connection: string;
+  salesforceApp: string;
   connectionNames: string[];
   extras: TestExtras;
   validation: ValidationContext;
-  onChange: (patch: Partial<TestExtras> & { description?: string | undefined; connection?: string }) => void;
+  onChange: (patch: Partial<TestExtras> & { description?: string | undefined; connection?: string; salesforceApp?: string | undefined }) => void;
 }) {
+  const appIsCustom =
+    salesforceApp !== '' && !SALESFORCE_APPS.some((option) => option.value === salesforceApp);
+  const appError = validateSalesforceApp(salesforceApp);
   const tests = validation.projectTests ?? [];
   const setup = extras.setupTest ?? '';
   const teardown = extras.teardownTest ?? '';
@@ -246,6 +255,43 @@ export function TestSettingsPanel({ description, connection, connectionNames, ex
           </datalist>
           <span className="field-hint">Used by steps that do not name a connection.</span>
         </label>
+        <label className="field">
+          <span>Salesforce app</span>
+          <select
+            aria-label="Salesforce app"
+            value={appIsCustom ? CUSTOM_APP_VALUE : salesforceApp}
+            onChange={(e) =>
+              onChange({
+                salesforceApp:
+                  e.target.value === CUSTOM_APP_VALUE
+                    ? salesforceApp && appIsCustom
+                      ? salesforceApp
+                      : ''
+                    : e.target.value || undefined,
+              })
+            }
+          >
+            {SALESFORCE_APPS.map((option) => (
+              <option key={option.value || 'home'} value={option.value}>{option.label}</option>
+            ))}
+            <option value={CUSTOM_APP_VALUE}>Custom app…</option>
+          </select>
+          <span className="field-hint">
+            The Step Builder opens directly in this app when you record this test.
+          </span>
+        </label>
+        {appIsCustom && (
+          <label className="field">
+            <span>Custom app developer name</span>
+            <input
+              aria-label="Custom app developer name"
+              value={salesforceApp}
+              placeholder="For example My_Console"
+              onChange={(e) => onChange({ salesforceApp: e.target.value || undefined })}
+            />
+            {appError && <span className="field-error" role="alert">{appError}</span>}
+          </label>
+        )}
         {testPicker('Setup test', setup, setupError,
           (name) => onChange({ setupTest: name || undefined }),
           'Runs before this test, for example to seed data.')}

@@ -846,6 +846,16 @@ export function validateTestCase(input: unknown): ValidationResult {
   if (input.connection !== undefined && typeof input.connection !== 'string') {
     errors.push('connection: must be a connection name string when present.');
   }
+  if (
+    input.salesforceApp !== undefined &&
+    (typeof input.salesforceApp !== 'string' ||
+      !/^[A-Za-z][A-Za-z0-9_]*(__[A-Za-z][A-Za-z0-9_]*)?$/.test(input.salesforceApp))
+  ) {
+    errors.push(
+      'salesforceApp: must be a Lightning app developer name using letters, ' +
+        'numbers and underscores (for example standard__Sales), with no spaces.',
+    );
+  }
   if (input.variables !== undefined) {
     if (!isRecord(input.variables)) {
       errors.push('variables: must be an object of initial variable values.');

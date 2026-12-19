@@ -673,13 +673,14 @@ export class ProjectTreeService {
     return { path: this.#resolve(rel), testCase: validation.value };
   }
 
-  createTest(folderRel: string, name: string, connection: string): ProjectTreeNode[] {
+  createTest(folderRel: string, name: string, connection: string, salesforceApp = ''): ProjectTreeNode[] {
     const cleanName = requireName(name, 'test case');
     const cleanConnection = connection.trim();
     const testCase: TestCase = {
       formatVersion: 1,
       name: cleanName,
       ...(cleanConnection ? { connection: cleanConnection } : {}),
+      ...(salesforceApp.trim() ? { salesforceApp: salesforceApp.trim() } : {}),
       // The format requires at least one step; without a connection
       // yet, start with guidance instead of inventing a connection.
       steps: (cleanConnection

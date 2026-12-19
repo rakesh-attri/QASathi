@@ -17,6 +17,8 @@ const screenshotPath =
 let mainWindow: BrowserWindow | undefined;
 let captureView: WebContentsView | undefined;
 let lastSnapshotKey = '';
+let lastCaptureTarget = '';
+let captureWatchdog: ReturnType<typeof setInterval> | undefined;
 let lastSnapshotAt = 0;
 
 function layoutCaptureView(): void {
@@ -28,13 +30,13 @@ function layoutCaptureView(): void {
   // width or its layout collapses into a squeezed column.
   const railWidth = 0; // browser covers the rail while recording
   const panelWidth = 380;
-  const headerHeight = 56;
-  const statusHeight = 28;
+  // Fill the full window height: reserving header/status strips left
+  // grey gaps above and below the org on Windows.
   captureView.setBounds({
     x: railWidth,
-    y: headerHeight,
+    y: 0,
     width: Math.max(480, width - railWidth - panelWidth),
-    height: Math.max(320, height - headerHeight - statusHeight),
+    height: Math.max(320, height),
   });
 }
 
@@ -70,24 +72,45 @@ async function startCapture(url: string): Promise<void> {
       await applyProxyToSession(captureView.webContents.session, proxy);
     }
     mainWindow.contentView.addChildView(captureView);
-    captureView.webContents.on('did-finish-load', () => {
-      void collectorScript().then((script) =>
-        captureView?.webContents.executeJavaScript(script),
-      );
-    });
+    const inject = () => {
+      void collectorScript()
+        .then((script) => captureView?.webContents.executeJavaScript(script))
+        .catch(() => undefined);
+    };
+    // Re-inject on every navigation flavour: Lightning is an SPA, so
+    // route changes do not fire did-finish-load, and a fresh document
+    // (login redirect, iframe swap) loses the collector entirely.
+    captureView.webContents.on('did-finish-load', inject);
+    captureView.webContents.on('dom-ready', inject);
+    captureView.webContents.on('did-navigate', inject);
+    captureView.webContents.on('did-navigate-in-page', inject);
+    // Watchdog: if the collector flag is gone, put it back.
+    captureWatchdog = setInterval(() => {
+      if (!captureView) return;
+      void captureView.webContents
+        .executeJavaScript('Boolean(window.__orgsaathiCollectorInstalled)')
+        .then((installed) => { if (!installed) inject(); })
+        .catch(() => undefined);
+    }, 3000);
   }
   layoutCaptureView();
   // Reopening the Step Builder must not reload the org and lose the
   // form being recorded; only navigate when the view is fresh or the
   // requested URL differs from the current page's origin path.
   const current = captureView.webContents.getURL();
-  if (!current || current === 'about:blank') {
+  // Navigate when fresh, or when the requested target changed (for
+  // example the test's Salesforce app was changed) — but not on a
+  // plain reopen, which would lose the form being recorded.
+  const target = new URL(url).searchParams.get('retURL') ?? url;
+  if (!current || current === 'about:blank' || target !== lastCaptureTarget) {
+    lastCaptureTarget = target;
     await captureView.webContents.loadURL(url);
   }
   await captureView.webContents.executeJavaScript(await collectorScript());
 }
 
 function stopCapture(): void {
+  if (captureWatchdog) { clearInterval(captureWatchdog); captureWatchdog = undefined; }
   if (mainWindow && captureView) {
     mainWindow.contentView.removeChildView(captureView);
   }
@@ -113,6 +136,10 @@ function createWindow(): BrowserWindow {
   });
   mainWindow = win;
   win.on('resize', layoutCaptureView);
+  win.on('maximize', layoutCaptureView);
+  win.on('unmaximize', layoutCaptureView);
+  win.on('enter-full-screen', layoutCaptureView);
+  win.on('leave-full-screen', layoutCaptureView);
 
   if (isDev) {
     void win.loadURL('http://127.0.0.1:5173');
@@ -227,6 +254,40 @@ ipcMain.on('capture:snapshot', (_event, snapshot: { label?: string }) => {
   lastSnapshotKey = key;
   lastSnapshotAt = now;
   mainWindow?.webContents.send('capture:snapshot', snapshot);
+});
+
+ipcMain.on('capture:page-context', (_event, pageContext: unknown) => {
+  mainWindow?.webContents.send('capture:page-context', pageContext);
+});
+
+ipcMain.on('capture:record-click', (_event, detail: unknown) => {
+  mainWindow?.webContents.send('capture:record-click', detail);
+});
+
+ipcMain.handle('capture:ping', async () => {
+  if (!captureView) return { ok: true, value: { active: false } };
+  try {
+    const active = await captureView.webContents.executeJavaScript(
+      'Boolean(window.__orgsaathiCollectorInstalled)',
+    );
+    return { ok: true, value: { active: Boolean(active) } };
+  } catch {
+    return { ok: true, value: { active: false } };
+  }
+});
+
+ipcMain.handle('capture:reload', async () => {
+  if (!captureView) return { ok: false, error: 'Step Builder is not open.' };
+  captureView.webContents.reload();
+  return { ok: true, value: { reloaded: true } };
+});
+
+ipcMain.handle('capture:set-record', async (_event, on: boolean) => {
+  if (!captureView) return { ok: false, error: 'Step Builder is not open.' };
+  await captureView.webContents.executeJavaScript(
+    `window.__orgsaathiRecordClicks = ${on ? 'true' : 'false'}`,
+  ).catch(() => undefined);
+  return { ok: true, value: { recording: on } };
 });
 
 void app.whenReady().then(async () => {

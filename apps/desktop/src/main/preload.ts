@@ -327,6 +327,11 @@ export interface OrgSaathiBridge {
   stopCapture(): Promise<{ ok: boolean }>;
   /** Subscribe to field snapshots captured in the embedded browser. */
   onCaptureSnapshot(callback: (snapshot: unknown) => void): () => void;
+  onCapturePageContext(callback: (pageContext: unknown) => void): () => void;
+  onRecordClick(callback: (detail: unknown) => void): () => void;
+  capturePing(): Promise<IpcResult<{ active: boolean }>>;
+  captureReload(): Promise<IpcResult<{ reloaded: boolean }>>;
+  captureSetRecord(on: boolean): Promise<IpcResult<{ recording: boolean }>>;
   /** Test Management state, persisted in the open project's orgsaathi.project.json. */
   testManagementLoad(): Promise<IpcResult<unknown>>;
   testManagementSave(state: unknown): Promise<IpcResult<{ saved: boolean }>>;
@@ -390,7 +395,7 @@ export interface OrgSaathiBridge {
   personasRemove(id: string): Promise<IpcResult<PersonaSummary[]>>;
   treeList(): Promise<IpcResult<{ root: string; nodes: ProjectTreeNode[] }>>;
   treeRead(path: string): Promise<IpcResult<{ path: string; testCase: unknown }>>;
-  treeCreateTest(folder: string, name: string, connection: string): Promise<IpcResult<ProjectTreeNode[]>>;
+  treeCreateTest(folder: string, name: string, connection: string, salesforceApp?: string): Promise<IpcResult<ProjectTreeNode[]>>;
   treeCreateFolder(parent: string, name: string): Promise<IpcResult<ProjectTreeNode[]>>;
   treeRename(path: string, newName: string): Promise<IpcResult<ProjectTreeNode[]>>;
   treeDuplicate(path: string): Promise<IpcResult<ProjectTreeNode[]>>;
@@ -509,6 +514,22 @@ const bridge: OrgSaathiBridge = {
     ipcRenderer.on('capture:snapshot', listener);
     return () => ipcRenderer.removeListener('capture:snapshot', listener);
   },
+  onCapturePageContext: (callback: (pageContext: unknown) => void) => {
+    const listener = (_event: unknown, pageContext: unknown) => callback(pageContext);
+    ipcRenderer.on('capture:page-context', listener);
+    return () => ipcRenderer.removeListener('capture:page-context', listener);
+  },
+  onRecordClick: (callback: (detail: unknown) => void) => {
+    const listener = (_event: unknown, detail: unknown) => callback(detail);
+    ipcRenderer.on('capture:record-click', listener);
+    return () => ipcRenderer.removeListener('capture:record-click', listener);
+  },
+  capturePing: () =>
+    ipcRenderer.invoke('capture:ping') as Promise<IpcResult<{ active: boolean }>>,
+  captureReload: () =>
+    ipcRenderer.invoke('capture:reload') as Promise<IpcResult<{ reloaded: boolean }>>,
+  captureSetRecord: (on: boolean) =>
+    ipcRenderer.invoke('capture:set-record', on) as Promise<IpcResult<{ recording: boolean }>>,
   testManagementLoad: () =>
     ipcRenderer.invoke('test-management:load') as Promise<IpcResult<unknown>>,
   testManagementSave: (state: unknown) =>
@@ -560,7 +581,7 @@ const bridge: OrgSaathiBridge = {
   personasRemove: (id) => ipcRenderer.invoke('personas:remove', id) as Promise<IpcResult<PersonaSummary[]>>,
   treeList: () => ipcRenderer.invoke('tree:list') as Promise<IpcResult<{ root: string; nodes: ProjectTreeNode[] }>>,
   treeRead: (path) => ipcRenderer.invoke('tree:read', path) as Promise<IpcResult<{ path: string; testCase: unknown }>>,
-  treeCreateTest: (folder, name, connection) => ipcRenderer.invoke('tree:create-test', folder, name, connection) as Promise<IpcResult<ProjectTreeNode[]>>,
+  treeCreateTest: (folder, name, connection, salesforceApp) => ipcRenderer.invoke('tree:create-test', folder, name, connection, salesforceApp) as Promise<IpcResult<ProjectTreeNode[]>>,
   treeCreateFolder: (parent, name) => ipcRenderer.invoke('tree:create-folder', parent, name) as Promise<IpcResult<ProjectTreeNode[]>>,
   treeRename: (path, newName) => ipcRenderer.invoke('tree:rename', path, newName) as Promise<IpcResult<ProjectTreeNode[]>>,
   treeDuplicate: (path) => ipcRenderer.invoke('tree:duplicate', path) as Promise<IpcResult<ProjectTreeNode[]>>,

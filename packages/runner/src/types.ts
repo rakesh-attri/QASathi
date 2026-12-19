@@ -107,6 +107,8 @@ export interface TestCase {
   name: string;
   description?: string;
   connection?: string;
+  /** Lightning app developer name the test records/runs in. */
+  salesforceApp?: string;
   variables?: Record<string, string>;
   /**
    * Test that runs before this one, loaded through RunOptions.loadTest

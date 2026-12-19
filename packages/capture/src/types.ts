@@ -36,10 +36,19 @@ export interface PageContext {
   aura?: boolean;
   /** URL of the frame the element was captured in, when framed. */
   frameUrl?: string;
+  /** Document title at capture time. */
+  title?: string;
+  /** Page URL at capture time (no query secrets are added by us). */
+  url?: string;
 }
+
+/** What a right-click landed on; every kind gets a visible response. */
+export type CaptureKind = "field" | "button" | "text" | "empty";
 
 /** Snapshot of one element the user right-clicked in the embedded browser. */
 export interface ElementSnapshot {
+  /** Classification of the right-click target; absent in old snapshots. */
+  captureKind?: CaptureKind;
   label?: string;
   ariaLabel?: string;
   role?: string;

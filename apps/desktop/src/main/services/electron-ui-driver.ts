@@ -446,7 +446,7 @@ function performAction(req) {
           if (!row) return fail('Row "' + req.rowText + '" was not found in the ' + req.relatedList + ' related list. Visible content: ' + containerText.slice(0, 300));
           scope = row;
         }
-        var buttons = deepAll(scope, 'button, a, [role="button"], [role="menuitem"]');
+        var buttons = deepAll(scope, 'button, a, [role="button"], [role="menuitem"], [role="tab"]');
         var button = buttons.find(function (el) {
           return cleanText(el.innerText || el.textContent) === req.clickAction ||
             (el.getAttribute && el.getAttribute('aria-label') === req.clickAction);
@@ -1016,13 +1016,15 @@ export class ElectronUiDriver {
 
   async click(step: { label: string }): Promise<void> {
     await this.#waitFor(
-      `(() => { ${DRIVER_PAGE_SCRIPT} return deepAll(document, 'button, a, [role="button"], [role="menuitem"]').some(e => cleanText(e.innerText || e.textContent) === ${JSON.stringify(step.label)}); })()`,
+      `(() => { ${DRIVER_PAGE_SCRIPT} return deepAll(document, 'button, a, [role="button"], [role="menuitem"], [role="tab"]').some(e => cleanText(e.innerText || e.textContent).startsWith(${JSON.stringify(step.label)}) || cleanText(e.getAttribute && e.getAttribute('aria-label')) === ${JSON.stringify(step.label)}); })()`,
       `the ${step.label} button`,
     );
     const rect = await this.#js<{ x: number; y: number } | null>(`(() => { try {
       ${DRIVER_PAGE_SCRIPT}
-      var els = deepAll(document, 'button, a, [role="button"], [role="menuitem"]');
-      var el = els.find(e => cleanText(e.innerText || e.textContent) === ${JSON.stringify(step.label)});
+      var els = deepAll(document, 'button, a, [role="button"], [role="menuitem"], [role="tab"]');
+      var el = els.find(e => cleanText(e.innerText || e.textContent) === ${JSON.stringify(step.label)})
+        || els.find(e => cleanText(e.getAttribute && e.getAttribute('aria-label')) === ${JSON.stringify(step.label)})
+        || els.find(e => cleanText(e.innerText || e.textContent).startsWith(${JSON.stringify(step.label)}));
       if (!el) return null;
       if (el.scrollIntoView) el.scrollIntoView({ block: 'center' });
       var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
@@ -1047,8 +1049,10 @@ export class ElectronUiDriver {
     if (result !== 'CLICKED') {
       result = await this.#js<string>(`(() => { try {
         ${DRIVER_PAGE_SCRIPT}
-        var els = deepAll(document, 'button, a, [role="button"], [role="menuitem"]');
-        var el = els.find(e => cleanText(e.innerText || e.textContent) === ${JSON.stringify(step.label)});
+        var els = deepAll(document, 'button, a, [role="button"], [role="menuitem"], [role="tab"]');
+        var el = els.find(e => cleanText(e.innerText || e.textContent) === ${JSON.stringify(step.label)})
+        || els.find(e => cleanText(e.getAttribute && e.getAttribute('aria-label')) === ${JSON.stringify(step.label)})
+        || els.find(e => cleanText(e.innerText || e.textContent).startsWith(${JSON.stringify(step.label)}));
         if (!el) return 'NOT_FOUND';
         el.click();
         return 'CLICKED';

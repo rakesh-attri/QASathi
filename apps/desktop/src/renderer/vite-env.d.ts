@@ -274,6 +274,11 @@ interface OrgSaathiBridge {
   openCaptureOrg(targetPath?: string): Promise<IpcResult<{ opened: boolean }>>;
   stopCapture(): Promise<{ ok: boolean }>;
   onCaptureSnapshot(callback: (snapshot: unknown) => void): () => void;
+  onCapturePageContext(callback: (pageContext: unknown) => void): () => void;
+  onRecordClick(callback: (detail: unknown) => void): () => void;
+  capturePing(): Promise<IpcResult<{ active: boolean }>>;
+  captureReload(): Promise<IpcResult<{ reloaded: boolean }>>;
+  captureSetRecord(on: boolean): Promise<IpcResult<{ recording: boolean }>>;
   testManagementLoad(): Promise<IpcResult<unknown>>;
   testManagementSave(state: unknown): Promise<IpcResult<{ saved: boolean }>>;
   runnerStart(request: {
@@ -335,7 +340,7 @@ interface OrgSaathiBridge {
   personasRemove(id: string): Promise<IpcResult<PersonaSummary[]>>;
   treeList(): Promise<IpcResult<{ root: string; nodes: ProjectTreeNode[] }>>;
   treeRead(path: string): Promise<IpcResult<{ path: string; testCase: unknown }>>;
-  treeCreateTest(folder: string, name: string, connection: string): Promise<IpcResult<ProjectTreeNode[]>>;
+  treeCreateTest(folder: string, name: string, connection: string, salesforceApp?: string): Promise<IpcResult<ProjectTreeNode[]>>;
   treeCreateFolder(parent: string, name: string): Promise<IpcResult<ProjectTreeNode[]>>;
   treeRename(path: string, newName: string): Promise<IpcResult<ProjectTreeNode[]>>;
   treeDuplicate(path: string): Promise<IpcResult<ProjectTreeNode[]>>;
