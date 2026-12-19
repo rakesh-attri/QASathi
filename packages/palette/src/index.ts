@@ -210,6 +210,7 @@ export const STEP_TYPES: readonly StepTypeDefinition[] = [
       FIELD,
       FIELD_LABEL,
       p('expected', 'value', false, 'Expected value; omit to only read.'),
+      p('contains', 'string', false, 'Expected substring of the field value.'),
       OUTPUT,
     ],
     status: 'available',

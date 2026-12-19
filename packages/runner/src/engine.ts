@@ -136,7 +136,9 @@ export function describeStep(step: Step): string {
       return `Set the ${String(s.label ?? s.fieldLabel ?? s.field ?? "field")} field to ${String(s.value ?? "")}`;
     case "ui.click": return `Click the ${String(s.label ?? "")} button`;
     case "ui.assert": case "ui.readAssert":
-      return `Check the ${String(s.label ?? s.fieldLabel ?? s.field ?? "field")} field equals "${String(s.expected ?? "")}"`;
+      return s.contains !== undefined
+        ? `Check the ${String(s.label ?? s.fieldLabel ?? s.field ?? "field")} field contains "${String(s.contains)}"`
+        : `Check the ${String(s.label ?? s.fieldLabel ?? s.field ?? "field")} field equals "${String(s.expected ?? "")}"`;
     case "api.create": return `Create ${String(s.object ?? "record")} via API`;
     case "api.update": return `Update ${String(s.object ?? "record")} via API`;
     case "api.delete": return `Delete ${String(s.object ?? "record")} via API`;
@@ -238,8 +240,12 @@ async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, str
       return undefined;
     case "ui.assert": case "ui.readAssert": {
       const actual = await ctx.drivers.ui.readField({ ...s, type: "ui.assert", label: s.label ?? s.fieldLabel } as never);
-      if (s.expected !== undefined && String(actual) !== String(s.expected)) {
-        throw new Error(`Expected the ${s.label ?? s.fieldLabel ?? s.field} field to equal "${s.expected}" but found "${actual}".`);
+      const fieldName = s.label ?? s.fieldLabel ?? s.field;
+      if (s.expected !== undefined && String(actual).trim() !== String(s.expected).trim()) {
+        throw new Error(`Expected the ${fieldName} field to equal "${s.expected}" but found "${actual}".`);
+      }
+      if (s.contains !== undefined && !String(actual).includes(String(s.contains))) {
+        throw new Error(`Expected the ${fieldName} field to contain "${s.contains}" but found "${actual}".`);
       }
       const output: Record<string, string> = {};
       for (const [key, variable] of Object.entries((s.output ?? {}) as Record<string, string>)) {
@@ -312,13 +318,13 @@ async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, str
     case "assert.value": {
       const actual = stringify(s.actual);
       if (s.equals !== undefined && actual !== stringify(s.equals)) {
-        throw new Error(`Expected "${actual}" to equal "${stringify(s.equals)}" but found "${actual}".`);
+        throw new Error(`Expected the value to equal "${stringify(s.equals)}" but found "${actual}".`);
       }
       if (s.notEquals !== undefined && actual === stringify(s.notEquals)) {
         throw new Error(`Expected value not to equal "${stringify(s.notEquals)}" but found "${actual}".`);
       }
       if (s.contains !== undefined && !actual.includes(String(s.contains))) {
-        throw new Error(`Expected "${actual}" to contain "${String(s.contains)}" but found "${actual}".`);
+        throw new Error(`Expected the value to contain "${String(s.contains)}" but found "${actual}".`);
       }
       return undefined;
     }
@@ -337,10 +343,14 @@ async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, str
     }
     case "assert.message": {
       let actual: string;
-      if (ctx.drivers.ui.readMessage) actual = await ctx.drivers.ui.readMessage();
+      if (ctx.drivers.ui.readMessage) actual = await ctx.drivers.ui.readMessage(String(s.expectedMessage));
       else actual = await ctx.drivers.ui.readField({ type: "ui.assert", label: s.expectedMessage, expected: "" } as never);
       if (!String(actual).includes(String(s.expectedMessage))) {
-        throw new Error(`Expected the message "${s.expectedMessage}" to be shown but found "${actual}".`);
+        const shown = String(actual).replace(/\s+/g, " ").trim().slice(0, 200);
+        throw new Error(
+          `Expected the message "${s.expectedMessage}" to be shown but it was not found on the page.` +
+            (shown ? ` Visible message text: "${shown}".` : " No toast or message was visible."),
+        );
       }
       return undefined;
     }

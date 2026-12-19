@@ -29,7 +29,8 @@ interface SetFieldStepLike {
   value: string;
 }
 
-const DEEP = `
+/** Page-side helpers injected into Lightning; exported for unit tests. */
+export const DRIVER_PAGE_SCRIPT = `
 function deepAll(root, sel, out) {
   out = out || [];
   out.push.apply(out, root.querySelectorAll(sel));
@@ -56,6 +57,74 @@ function findByLabel(labels) {
     if (byPlaceholder) return byPlaceholder;
   }
   return null;
+}
+function findLabelElement(labels) {
+  var labelEls = deepAll(document, 'label, .slds-form-element__label, .test-id__field-label, [data-label]');
+  for (var li = 0; li < labels.length; li++) {
+    for (var i = 0; i < labelEls.length; i++) {
+      if (cleanText(labelEls[i].textContent) === labels[li]) return labelEls[i];
+    }
+  }
+  // Record detail pages render field labels as plain leaf spans/divs.
+  var leaves = deepAll(document, 'span, div, dt, th, p, li');
+  for (var li2 = 0; li2 < labels.length; li2++) {
+    for (var j = 0; j < leaves.length; j++) {
+      if (leaves[j].children.length === 0 && cleanText(leaves[j].textContent) === labels[li2]) {
+        return leaves[j];
+      }
+    }
+  }
+  return null;
+}
+function readFieldValue(labels) {
+  var input = findByLabel(labels);
+  if (input) {
+    if (input.tagName === 'SELECT') {
+      var opt = input.options && input.options[input.selectedIndex];
+      return opt ? cleanText(opt.textContent) : (input.value || '');
+    }
+    if (input.value) return input.value;
+    var own = cleanText(input.innerText || input.textContent);
+    if (own) return own;
+  }
+  // Read-only record page: label with a static output value nearby
+  // (lightning-output-field, slds-form-element__static, plain text).
+  var labelEl = findLabelElement(labels);
+  if (!labelEl) return null;
+  var node = labelEl;
+  for (var depth = 0; depth < 6 && node; depth++) {
+    node = node.parentElement;
+    if (!node) break;
+    var statics = node.querySelectorAll
+      ? node.querySelectorAll('lightning-output-field, .slds-form-element__static, [data-output-element-id], lightning-formatted-text, lightning-formatted-email, lightning-formatted-phone, a[href^="mailto:"]')
+      : [];
+    for (var i = 0; i < statics.length; i++) {
+      var text = cleanText(statics[i].innerText || statics[i].textContent);
+      if (text && labels.indexOf(text) === -1) return text;
+    }
+    // Fallback: sibling text of the label inside the same container,
+    // only when the container is small enough to be one field row.
+    var whole = cleanText(node.innerText || node.textContent);
+    if (whole && whole.length < 300) {
+      for (var li = 0; li < labels.length; li++) {
+        if (whole.indexOf(labels[li]) === 0) {
+          var rest = whole.slice(labels[li].length).trim();
+          if (rest) return rest;
+        }
+      }
+    }
+  }
+  return '';
+}
+function toastText() {
+  var sels = '[role="alert"], .slds-notify, .toastMessage, lightning-toast, [data-key="toast"], .forceToastMessage';
+  var els = deepAll(document, sels);
+  var texts = [];
+  for (var i = 0; i < els.length; i++) {
+    var t = cleanText(els[i].innerText || els[i].textContent);
+    if (t && texts.indexOf(t) === -1) texts.push(t);
+  }
+  return texts.join(' | ');
 }
 `;
 
@@ -160,11 +229,11 @@ export class ElectronUiDriver {
   async setField(step: SetFieldStepLike): Promise<void> {
     const labels = labelCandidates(step);
     await this.#waitFor(
-      `(() => { ${DEEP} return Boolean(findByLabel(${JSON.stringify(labels)})); })()`,
+      `(() => { ${DRIVER_PAGE_SCRIPT} return Boolean(findByLabel(${JSON.stringify(labels)})); })()`,
       `the ${labels[0] ?? step.field ?? 'field'} field`,
     );
     const result = await this.#js<string>(`(() => { try {
-      ${DEEP}
+      ${DRIVER_PAGE_SCRIPT}
       var input = findByLabel(${JSON.stringify(labels)});
       if (!input) return 'NOT_FOUND';
       input.focus();
@@ -188,7 +257,7 @@ export class ElectronUiDriver {
     if (result === 'COMBOBOX_OPEN') {
       await new Promise((r) => setTimeout(r, 1200));
       const picked = await this.#js<string>(`(() => { try {
-        ${DEEP}
+        ${DRIVER_PAGE_SCRIPT}
         var opts = deepAll(document, '[role="option"], lightning-base-combobox-item, [data-value]');
         var opt = opts.find(o => cleanText(o.innerText || o.textContent) === ${JSON.stringify(step.value)});
         if (!opt) return 'NO_OPTION';
@@ -207,11 +276,11 @@ export class ElectronUiDriver {
 
   async click(step: { label: string }): Promise<void> {
     await this.#waitFor(
-      `(() => { ${DEEP} return deepAll(document, 'button, a, [role="button"], [role="menuitem"]').some(e => cleanText(e.innerText || e.textContent) === ${JSON.stringify(step.label)}); })()`,
+      `(() => { ${DRIVER_PAGE_SCRIPT} return deepAll(document, 'button, a, [role="button"], [role="menuitem"]').some(e => cleanText(e.innerText || e.textContent) === ${JSON.stringify(step.label)}); })()`,
       `the ${step.label} button`,
     );
     const result = await this.#js<string>(`(() => { try {
-      ${DEEP}
+      ${DRIVER_PAGE_SCRIPT}
       var els = deepAll(document, 'button, a, [role="button"], [role="menuitem"]');
       var el = els.find(e => cleanText(e.innerText || e.textContent) === ${JSON.stringify(step.label)});
       if (!el) return 'NOT_FOUND';
@@ -224,18 +293,63 @@ export class ElectronUiDriver {
 
   async readField(step: SetFieldStepLike & { expected?: string }): Promise<string> {
     const labels = labelCandidates(step);
+    // Wait for the field (input or read-only output) to render, then read.
+    await this.#waitFor(
+      `(() => { ${DRIVER_PAGE_SCRIPT} return readFieldValue(${JSON.stringify(labels)}) !== null; })()`,
+      `the ${labels[0] ?? step.field ?? 'field'} field`,
+    ).catch(() => {
+      throw new Error(
+        `Field "${labels[0] ?? step.field ?? ''}" was not found on the page, so its value could not be checked.`,
+      );
+    });
+    const value = await this.#js<string | null>(`(() => { try {
+      ${DRIVER_PAGE_SCRIPT}
+      return readFieldValue(${JSON.stringify(labels)});
+    } catch { return null; } })()`);
+    return value ?? '';
+  }
+
+  async readLabel(step: { object?: string; field?: string; expectedLabel?: string }): Promise<string> {
+    const labels = labelCandidates({
+      ...(step.object ? { object: step.object } : {}),
+      ...(step.field ? { field: step.field } : {}),
+      ...(step.expectedLabel ? { label: step.expectedLabel } : {}),
+      value: '',
+    });
+    await this.#waitFor(
+      `(() => { ${DRIVER_PAGE_SCRIPT} return Boolean(findLabelElement(${JSON.stringify(labels)})); })()`,
+      `the ${step.field ?? ''} label`,
+    ).catch(() => {
+      throw new Error(
+        `Label for field "${step.field ?? ''}" was not found on the page (looked for: ${labels.join(', ')}).`,
+      );
+    });
     return this.#js<string>(`(() => { try {
-      ${DEEP}
-      var input = findByLabel(${JSON.stringify(labels)});
-      if (input) return input.value || cleanText(input.innerText || input.textContent);
-      return '';
+      ${DRIVER_PAGE_SCRIPT}
+      var el = findLabelElement(${JSON.stringify(labels)});
+      return el ? cleanText(el.textContent) : '';
     } catch { return ''; } })()`);
   }
 
-  async readMessage(): Promise<string> {
-    return this.#js<string>(
-      `(() => (document.body ? document.body.innerText.slice(0, 4000) : ''))()`,
-    );
+  async readMessage(expected?: string): Promise<string> {
+    // Toasts appear after save and can vanish; poll briefly for the
+    // expected text in a toast/alert first, then anywhere on the page
+    // (record header shows the new record name after create).
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+      const toast = await this.#js<string>(`(() => { try {
+        ${DRIVER_PAGE_SCRIPT}
+        return toastText();
+      } catch { return ''; } })()`);
+      if (expected && toast.includes(expected)) return toast;
+      if (!expected && toast) return toast;
+      const body = await this.#js<string>(
+        `(() => (document.body ? document.body.innerText : ''))()`,
+      );
+      if (expected && body.includes(expected)) return toast || expected;
+      if (Date.now() > deadline) return toast;
+      await new Promise((r) => setTimeout(r, 750));
+    }
   }
 
   async screenshot(): Promise<string> {

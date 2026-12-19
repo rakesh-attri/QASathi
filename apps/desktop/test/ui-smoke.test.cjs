@@ -241,6 +241,34 @@ test('header panels open and close', { skip }, async () => {
   await wait(600);
 });
 
+test('assertion steps are configurable in the editor', { skip }, async () => {
+  // Palette -> Assert Message: expectedMessage field must be editable.
+  await clickAndExpect('Palette for assert', clickText('Palette'), 'Step Palette');
+  await clickAndExpect('Assert Message tile', clickText('Assert Message'), 'ExpectedMessage');
+  const setField = async (label, value) => cdp.eval(`(() => {
+    const labels = [...document.querySelectorAll('.editor-card label, .editor-card .field-label')];
+    const lab = labels.find(l => (l.innerText || '').trim().toLowerCase().startsWith(${JSON.stringify(label)}.toLowerCase()));
+    const input = lab ? lab.querySelector('input') : null;
+    if (!input) return 'NOT_FOUND';
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return input.value + '|' + (lab.innerText || '').trim();
+  })()`);
+  assert.match(await setField('expectedMessage', 'Lead was created'), /^Lead was created\|/);
+  assert.equal(await bodyHas('Check the message "Lead was created" is shown'), true,
+    'checklist wording updates from the edited expected message');
+  // Palette -> Read / Assert: optional expected + contains fields exist.
+  await clickAndExpect('Palette for read assert', clickText('Palette'), 'Step Palette');
+  await clickAndExpect('Read / Assert tile', clickText('Read / Assert'), 'Expected (Optional)');
+  assert.equal(await bodyHas('Contains (Optional)'), true, 'contains field shown');
+  assert.match(await setField('expected', 'New'), /^New\|/);
+  await wait(800);
+  const inputValues = await cdp.eval(`JSON.stringify([...document.querySelectorAll('.editor-card input')].map(x=>x.value))`);
+  assert.equal(await bodyHas('Check the Status field equals New'), true,
+    'readAssert wording shows expected value, inputs=' + inputValues);
+});
+
 test('transport controls respond', { skip }, async () => {
   await clickAndExpect('Next step', clickLabel('Next step'), 'Selected step');
   await clickAndExpect('Previous step', clickLabel('Previous step'), 'Selected step');

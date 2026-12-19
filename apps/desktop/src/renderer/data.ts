@@ -104,14 +104,27 @@ export function draftStepFromPalette(definition: StepTypeDefinition): UiStep {
 }
 
 /** Convert a captured draft step into a checklist step. */
-export function draftToUiStep(draft: DraftResult, value: string, passed: boolean): UiStep {
+export type CaptureInteraction = 'set' | 'clear' | 'click' | 'assert';
+
+/** Convert a captured draft step into a checklist step. The interaction
+ * the user picked in the Step Builder wins over the captured default,
+ * so choosing "Read / Assert" really creates an assertion step. */
+export function draftToUiStep(
+  draft: DraftResult,
+  value: string,
+  passed: boolean,
+  interaction?: CaptureInteraction,
+): UiStep {
   draftCounter += 1;
   const id = `capture-${draftCounter}`;
   const step = draft.step;
+  const chosen: CaptureInteraction =
+    interaction ??
+    (step.type === 'ui.click' ? 'click' : step.type === 'ui.assert' ? 'assert' : 'set');
   let core: Record<string, unknown>;
-  if (step.type === 'ui.click') {
+  if (chosen === 'click') {
     core = { id, type: 'ui.click', label: step.label ?? '' };
-  } else if (step.type === 'ui.assert') {
+  } else if (chosen === 'assert') {
     core = {
       id,
       type: 'ui.readAssert',
@@ -127,7 +140,7 @@ export function draftToUiStep(draft: DraftResult, value: string, passed: boolean
       object: step.object ?? '',
       field: step.field ?? '',
       fieldLabel: step.label,
-      value,
+      value: chosen === 'clear' ? '' : value,
     };
   }
   return { id, core: core as unknown as CoreStep, status: passed ? 'passed' : 'pending' };

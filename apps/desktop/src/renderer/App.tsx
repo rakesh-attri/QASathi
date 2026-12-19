@@ -185,15 +185,19 @@ function StepBuilderPanel({ draft, metadataNote, onClose, onAdd, onPrevStep, onN
   draft?: DraftResult | undefined;
   metadataNote?: string;
   onClose: () => void;
-  onAdd: (value: string, passed: boolean) => void;
+  onAdd: (value: string, passed: boolean, interaction: 'set' | 'clear' | 'click' | 'assert') => void;
   onPrevStep: () => void;
   onNextStep: () => void;
   onRun: () => void;
   onStop: () => void;
 }) {
   const [value, setValue] = useState(draft?.form.interaction.value || 'New');
+  const [interaction, setInteraction] = useState<'set' | 'clear' | 'click' | 'assert'>(
+    draft?.form.interaction.type ?? 'set',
+  );
   useEffect(() => {
     setValue(draft?.form.interaction.value || 'New');
+    setInteraction(draft?.form.interaction.type ?? 'set');
   }, [draft]);
   const [aiFields, setAiFields] = useState(false);
   const fields = ['Salutation', 'First Name', 'Last Name', 'Company', 'Email', 'Phone', 'Lead Status', 'Industry'];
@@ -267,9 +271,14 @@ function StepBuilderPanel({ draft, metadataNote, onClose, onAdd, onPrevStep, onN
           <section className="card">
             <h3>Interaction Type</h3>
             <Field label="Interaction">
-              <select defaultValue="Set"><option>Set</option><option>Clear</option><option>Click</option><option>Read / Assert</option></select>
+              <select value={interaction} onChange={(e) => setInteraction(e.target.value as typeof interaction)}>
+                <option value="set">Set</option>
+                <option value="clear">Clear</option>
+                <option value="click">Click</option>
+                <option value="assert">Read / Assert</option>
+              </select>
             </Field>
-            <Field label="Value">
+            <Field label={interaction === 'assert' ? 'Expected value' : 'Value'}>
               {draft?.form.fieldDetails.picklistValues?.length ? (
                 <select value={value} onChange={(e) => setValue(e.target.value)}>
                   {draft.form.fieldDetails.picklistValues.map((option) => (
@@ -292,8 +301,8 @@ function StepBuilderPanel({ draft, metadataNote, onClose, onAdd, onPrevStep, onN
 
         <div className="builder-foot">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn secondary" onClick={() => onAdd(value, false)}>Add</button>
-          <button className="btn primary" onClick={() => onAdd(value, true)}>Add &amp; Do</button>
+          <button className="btn secondary" onClick={() => onAdd(value, false, interaction)}>Add</button>
+          <button className="btn primary" onClick={() => onAdd(value, true, interaction)}>Add &amp; Do</button>
         </div>
       </aside>
     </div>
@@ -1398,10 +1407,14 @@ export default function App() {
     setProjectNotice(`Added API Create step for ${object.apiName}.`);
   };
 
-  const addCaptureDraft = (value: string, passed: boolean) => {
+  const addCaptureDraft = (
+    value: string,
+    passed: boolean,
+    interaction: 'set' | 'clear' | 'click' | 'assert',
+  ) => {
     ensureTest();
     if (captureDraft) {
-      const step = draftToUiStep(captureDraft, value, passed);
+      const step = draftToUiStep(captureDraft, value, passed, interaction);
       setSteps((cur) => {
         // Captured field steps need their screen context so the runner
         // navigates to the form first. Create the parent screen step
@@ -1435,7 +1448,7 @@ export default function App() {
       });
       setSelectedId(step.id);
       setCaptureDraft(undefined);
-      setProjectNotice('Step added. Right-click the next field in your org to keep recording, or close the Step Builder.');
+      setProjectNotice(interaction === 'assert' ? `Assertion step added: check the field equals "${value}". Right-click the next field to keep recording.` : 'Step added. Right-click the next field in your org to keep recording, or close the Step Builder.');
     }
   };
 
@@ -1608,21 +1621,40 @@ export default function App() {
   };
 
   const updateSelectedParam = (name: string, value: string) => {
+    const param = definition?.parameters.find((entry) => entry.name === name);
     const apply = (list: UiStep[]): UiStep[] =>
-      list.map((s) => ({
-        ...s,
-        ...(s.id === selectedId
-          ? { core: { ...s.core, [name]: value } as CoreStep }
-          : {}),
-        ...(s.children ? { children: apply(s.children) } : {}),
-      }));
+      list.map((s) => {
+        if (s.id !== selectedId) {
+          return { ...s, ...(s.children ? { children: apply(s.children) } : {}) };
+        }
+        const core = { ...(s.core as unknown as Record<string, unknown>) };
+        if (value === '' && param && !param.required) delete core[name];
+        else core[name] = param?.type === 'number' && value !== '' ? Number(value) : value;
+        return { ...s, core: core as unknown as CoreStep, ...(s.children ? { children: apply(s.children) } : {}) };
+      });
     setSteps((cur) => apply(cur));
   };
 
-  const scalarParams = Object.entries(selected?.core ?? {}).filter(
-    ([name, value]) =>
-      name !== 'id' && name !== 'type' && ['string', 'number', 'boolean'].includes(typeof value),
-  );
+  // Editor fields come from the palette definition, not just keys already
+  // on the step, so optional settings (an assertion's expected value,
+  // equals/contains) are always configurable.
+  const scalarParams: Array<[string, string, boolean]> = (() => {
+    if (!selected) return [];
+    const core = selected.core as unknown as Record<string, unknown>;
+    const fromDefinition = (definition?.parameters ?? [])
+      .filter((param) => ['string', 'number', 'value'].includes(param.type))
+      .map((param): [string, string, boolean] => [
+        param.name,
+        core[param.name] === undefined ? '' : String(core[param.name]),
+        param.required,
+      ]);
+    const known = new Set(fromDefinition.map(([name]) => name));
+    const extras = Object.entries(core)
+      .filter(([name, value]) => name !== 'id' && name !== 'type' && !known.has(name)
+        && ['string', 'number', 'boolean'].includes(typeof value))
+      .map(([name, value]): [string, string, boolean] => [name, String(value), false]);
+    return [...fromDefinition, ...extras];
+  })();
   const complexParams = Object.entries(selected?.core ?? {}).filter(
     ([name, value]) =>
       name !== 'id' && name !== 'type' && !['string', 'number', 'boolean'].includes(typeof value),
@@ -1914,12 +1946,14 @@ export default function App() {
             {definition && <p className="hint step-description">{definition.description}</p>}
             {scalarParams.length > 0 ? (
               <div className="form-grid">
-                {scalarParams.map(([name, value]) => (
-                  <Field key={`${selected.id}-${name}`} label={name}>
+                {scalarParams.map(([name, value, required]) => (
+                  <Field key={`${selected.id}-${name}`} label={required ? name : `${name} (optional)`}>
                     <input
-                      value={String(value)}
+                      value={value}
                       onChange={(e) => updateSelectedParam(name, e.target.value)}
-                      placeholder="Value or {Variable}"
+                      placeholder={name === 'expected' || name === 'expectedMessage' || name === 'expectedLabel'
+                        ? 'Expected text, or {Variable}'
+                        : 'Value or {Variable}'}
                     />
                   </Field>
                 ))}

@@ -54,6 +54,9 @@ export function stepWording(step: Step): string {
     case 'ui.lookup':
       return `Set the ${fieldLabel(step)} lookup to ${showValue(step.value)}`;
     case 'ui.readAssert':
+      if (step.contains !== undefined) {
+        return `Check the ${fieldLabel(step)} field contains ${step.contains}`;
+      }
       return step.expected !== undefined
         ? `Check the ${fieldLabel(step)} field equals ${showValue(step.expected)}`
         : `Read the ${fieldLabel(step)} field`;

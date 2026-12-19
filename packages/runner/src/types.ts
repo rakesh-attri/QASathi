@@ -99,7 +99,7 @@ export interface TestCase {
 
 /** Implemented by the desktop app (Playwright) and by test fakes. */
 export interface UiDriver {
-  readMessage?(): Promise<string>;
+  readMessage?(expected?: string): Promise<string>;
   readLabel?(step: { object?: string; field?: string }): Promise<string>;
   connect?(connection: string): Promise<void>;
   navigateScreen?(step: ScreenStep, variables: Readonly<Record<string, string>>): Promise<void>;

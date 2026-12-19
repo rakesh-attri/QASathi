@@ -116,6 +116,7 @@ export interface ReadAssertStep extends StepBase {
   field: string;
   fieldLabel?: string;
   expected?: ValueExpression;
+  contains?: string;
   output?: OutputMapping;
 }
 
