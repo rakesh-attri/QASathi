@@ -203,6 +203,19 @@ test('fresh launch: Projects home, no dummy or seed data', { skip }, async () =>
   assert.equal(await bodyHas('Sharma'), false, 'no seeded step data');
 });
 
+test('no project: footer Git disabled with tooltip, no Cloud Runner label, clone guidance', { skip }, async () => {
+  assert.equal(await bodyHas('Cloud Runner'), false, 'Cloud Runner scope dropped: no label anywhere');
+  assert.equal(await bodyHas('git clone'), true, 'clone guidance on Projects home');
+  const footerGit = await cdp.eval(`(() => {
+    const b = document.querySelector('.status-git');
+    return b ? { disabled: b.disabled, title: b.title, text: b.innerText.trim() } : null;
+  })()`);
+  assert.ok(footerGit, 'footer git button exists');
+  assert.equal(footerGit.disabled, true, 'git disabled with no project open');
+  assert.match(footerGit.title, /Open or create a project first/);
+  assert.match(footerGit.text, /Git: no project/);
+});
+
 test('create project from Projects home opens empty welcome', { skip }, async () => {
   await cdp.eval(`(() => {
     const input = document.querySelector('input[placeholder*="Sales Regression"]')
@@ -215,6 +228,99 @@ test('create project from Projects home opens empty welcome', { skip }, async ()
   await clickAndExpect('Create project', clickText('Create project'), 'Create your first test');
   assert.equal(await bodyHas('No connection yet'), true);
   assert.equal(await bodyHas('No tests yet'), true);
+});
+
+test('git sharing: init, commit, remote, push, pull click-verified with state logic', { skip }, async () => {
+  const { execFileSync } = require('node:child_process');
+  // Footer git button is live now and opens the Git view.
+  const footerGit = await cdp.eval(`(() => {
+    const b = document.querySelector('.status-git');
+    return b ? { disabled: b.disabled, text: b.innerText.trim() } : null;
+  })()`);
+  assert.equal(footerGit.disabled, false);
+  assert.match(footerGit.text, /not a repository/);
+  await cdp.eval(`document.querySelector('.status-git').click()`);
+  await waitFor(async () => (await bodyHas('Git sharing')) || null, 'Git view', 15000);
+  await waitFor(async () => (await bodyHas('not a git repository yet')) || null,
+    'git status loaded', 15000);
+  assert.equal(await bodyHas('Joining a shared project (clone)'), true, 'clone guidance in Git view');
+  assert.equal(await bodyHas('Cloud Runner'), false);
+
+  // State logic before init: commit/pull/push/remote disabled with reasons.
+  const states = await cdp.eval(`(() => {
+    const byText = (t) => [...document.querySelectorAll('.git-view button')]
+      .find(e => (e.innerText || '').trim() === t);
+    const info = (t) => { const b = byText(t); return b ? { disabled: b.disabled, title: b.title } : null; };
+    return { commit: info('Commit all changes'), pull: info('Pull'), push: info('Push'), remote: info('Add remote') };
+  })()`);
+  for (const [name, state] of Object.entries(states)) {
+    assert.equal(state.disabled, true, `${name} disabled before init`);
+    assert.match(state.title, /Initialise git sharing/, `${name} tooltip`);
+  }
+
+  await clickAndExpect('Initialise git sharing', clickText('Initialise git sharing'),
+    'Git repository initialised on branch main');
+  assert.equal(await bodyHas('Changed files'), true);
+  assert.equal(await bodyHas('.gitignore'), true, 'changed files list shows .gitignore');
+
+  // Commit needs a message first.
+  const commitState = await cdp.eval(`(() => {
+    const b = [...document.querySelectorAll('.git-view button')]
+      .find(e => (e.innerText || '').trim() === 'Commit all changes');
+    return { disabled: b.disabled, title: b.title };
+  })()`);
+  assert.equal(commitState.disabled, true);
+  assert.match(commitState.title, /Enter a commit message first/);
+
+  // Repo-local identity, as a user machine would have configured.
+  const workspace = await cdp.eval(`window.orgsaathi.workspaceState().then(r => r.ok ? r.value : null)`);
+  execFileSync('git', ['-C', workspace.open.path, 'config', 'user.name', 'Smoke Tester']);
+  execFileSync('git', ['-C', workspace.open.path, 'config', 'user.email', 'smoke@example.com']);
+
+  await setByAria('Commit message', 'Initial project');
+  await clickAndExpect('Commit all changes', clickText('Commit all changes'), 'Committed');
+  assert.equal(await bodyHas('Clean'), true, 'working tree clean after commit');
+  assert.equal(await bodyHas('No changes. Everything is committed.'), true);
+
+  // No remote yet: pull/push disabled with the reason.
+  const syncStates = await cdp.eval(`(() => {
+    const byText = (t) => [...document.querySelectorAll('.git-view button')]
+      .find(e => (e.innerText || '').trim() === t);
+    const info = (t) => { const b = byText(t); return { disabled: b.disabled, title: b.title }; };
+    return { pull: info('Pull'), push: info('Push') };
+  })()`);
+  assert.equal(syncStates.pull.disabled, true);
+  assert.match(syncStates.pull.title, /No remote is configured yet/);
+  assert.equal(syncStates.push.disabled, true);
+  assert.match(syncStates.push.title, /No remote is configured yet/);
+
+  // Add a local bare remote and push/pull for real (no network).
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'orgsaathi-smoke-remote-'));
+  execFileSync('git', ['init', '--bare', '-b', 'main', bare], { stdio: 'pipe' });
+  await setByAria('Git remote URL', bare);
+  await clickAndExpect('Add remote', clickText('Add remote'), 'Remote saved');
+  await clickAndExpect('Push', clickText('Push'), 'Pushed branch main');
+  await clickAndExpect('Pull', clickText('Pull'), 'Already up to date');
+  await clickAndExpect('Refresh git status', clickText('Refresh git status'), 'Repository');
+  const footerAfter = await cdp.eval(`document.querySelector('.status-git').innerText.trim()`);
+  assert.match(footerAfter, /main/, 'footer shows the real branch');
+  fs.rmSync(bare, { recursive: true, force: true });
+  await clickAndExpect('Back to Tests git', clickText('Tests'), 'All Tests');
+});
+
+test('analytics empty state: no invented numbers, guidance and disabled trend toggle', { skip }, async () => {
+  await clickAndExpect('Plans rail analytics', clickText('Plans'), 'Run analytics');
+  assert.equal(await bodyHas('No run history yet'), true);
+  assert.equal(await bodyHas('actual executions'), true);
+  const toggle = await cdp.eval(`(() => {
+    const b = [...document.querySelectorAll('.tm-bucket-toggle button')]
+      .find(e => (e.innerText || '').trim() === 'By week');
+    return b ? { disabled: b.disabled, title: b.title } : null;
+  })()`);
+  assert.equal(toggle.disabled, true, 'trend toggle disabled with no runs');
+  assert.match(toggle.title, /Run a test first/);
+  await clickAndExpect('Open Executions from analytics', clickText('Open Executions'), 'Run history');
+  await clickAndExpect('Back to Tests analytics', clickText('Tests'), 'All Tests');
 });
 
 test('state logic: Run/Save/Palette/Step Builder disabled with hints when no test', { skip }, async () => {
@@ -1321,6 +1427,44 @@ test('Executions: Export PDF report button and screenshotError on a failure with
   await waitFor(async () => (await bodyHas('All Tests')) || null, 'back to Studio', 20000);
 });
 
+test('analytics from real run history: trend, flaky, duration, recent runs', { skip }, async () => {
+  // Seed the project's Runner history file (the same file the Runner
+  // writes) with finished executions, then reload so the dashboard
+  // reads them through the normal history IPC. No org involved.
+  const workspace = await cdp.eval(`window.orgsaathi.workspaceState().then(r => r.ok ? r.value : null)`);
+  const runsDir = path.join(workspace.open.path, '.orgsaathi', 'runs');
+  fs.mkdirSync(runsDir, { recursive: true });
+  const day = 24 * 60 * 60 * 1000;
+  const at = (offsetMs) => new Date(Date.now() - offsetMs).toISOString();
+  const record = (id, testName, status, offsetMs, durationMs, extra = {}) => ({
+    id, testName, status,
+    startedAt: at(offsetMs + durationMs), finishedAt: at(offsetMs), durationMs,
+    summary: { total: 1, passed: status === 'passed' ? 1 : 0, failed: status === 'failed' ? 1 : 0, skipped: 0 },
+    results: [], ...extra,
+  });
+  fs.writeFileSync(path.join(runsDir, 'run-history.json'), JSON.stringify([
+    record('analytics-1', 'Smoke Lead Test', 'failed', day, 2000),
+    record('analytics-2', 'Smoke Lead Test', 'passed', 60_000, 4000, { flaky: true, attempts: 2 }),
+    record('analytics-3', 'Seed Data Test', 'passed', 30_000, 1000),
+  ]));
+  await cdp.eval(`window.location.search = ''`);
+  await waitFor(async () => (await bodyHas('All Tests')) || null, 'Studio after reload', 20000);
+  await clickAndExpect('Plans rail analytics data', clickText('Plans'), 'Pass rate trend');
+  assert.equal(await bodyHas('From 3 actual executions'), true);
+  assert.equal(await bodyHas('100% pass'), true, 'today bucket all passed');
+  assert.equal(await bodyHas('0% pass'), true, 'yesterday bucket failed');
+  assert.equal(await bodyHas('Flaky tests'), true);
+  assert.equal(await bodyHas('passed after retry 1 time'), true, 'flaky retry run listed');
+  assert.equal(await bodyHas('Average 2.3 s'), true, 'duration average from real runs');
+  assert.equal(await bodyHas('Recent runs'), true);
+  assert.equal(await bodyHas('Seed Data Test'), true, 'recent runs list');
+  // Bucket toggle really regroups, refresh really re-reads history.
+  await clickAndExpect('By week toggle', clickText('By week'), 'Pass rate trend (by week)');
+  await clickAndExpect('By day toggle', clickText('By day'), 'Pass rate trend (by day)');
+  await clickAndExpect('Refresh run history', clickText('Refresh run history'), 'From 3 actual executions');
+  await clickAndExpect('Back to Tests analytics data', clickText('Tests'), 'All Tests');
+});
+
 test('Step Builder: Save field to Page Object disabled without a draft; IPC save writes the file', { skip }, async () => {
   // Open the draft panel without a capture (builder query), as a fresh
   // Step Builder open looks before the first right-click capture.
@@ -1394,7 +1538,7 @@ test('Add & Do runs one step through runner IPC, never fakes a pass', { skip: fa
   assert.match(app, /runnerStart\(\{\s*testCase: singleStepCase/);
   assert.match(app, /Add & Do passed/);
   assert.match(app, /Add & Do failed/);
-  assert.match(app, /Step added but not run: no Salesforce org is connected/);
+  assert.match(app, /step added but not run — no Salesforce org is connected/);
   assert.doesNotMatch(app, /onAdd\(value, true/, 'no fake passed flag');
   assert.doesNotMatch(app, /mark it done/, 'Add & Do must run, not just mark done');
 });
@@ -1452,4 +1596,27 @@ test('wave 3 wiring: debug/builder, multi-org, PDF export, draft mapping, palett
     /Convert a captured draft step into a checklist step\. \*\/\nexport type CaptureInteraction/,
     'stale duplicate comment removed',
   );
+});
+
+test('git + analytics wiring, Cloud Runner removed from desktop UI', { skip: false }, () => {
+  const app = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'App.tsx'), 'utf8');
+  assert.doesNotMatch(app, /Cloud Runner/);
+  assert.match(app, /<GitView/);
+  assert.match(app, /history=\{runHistory\}/);
+  const gitView = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'GitView.tsx'), 'utf8');
+  assert.doesNotMatch(gitView, /Cloud Runner/);
+  for (const label of ['Initialise git sharing', 'Commit all changes', 'Add remote', 'Pull', 'Push', 'Refresh git status']) {
+    assert.ok(gitView.includes(label), `Git view has ${label}`);
+  }
+  const tm = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'TestManagementView.tsx'), 'utf8');
+  assert.doesNotMatch(tm, /Cloud Runner/);
+  assert.match(tm, /passRateTrendFromRuns/);
+  assert.match(tm, /flakyTests/);
+  assert.match(tm, /durationStats/);
+  assert.match(tm, /recentRuns/);
+  assert.match(tm, /No run history yet/);
+  const preload = fs.readFileSync(path.join(DESKTOP, 'src', 'main', 'preload.ts'), 'utf8');
+  for (const channel of ['git:status', 'git:init', 'git:commit', 'git:pull', 'git:push', 'git:add-remote']) {
+    assert.ok(preload.includes(channel), `preload exposes ${channel}`);
+  }
 });

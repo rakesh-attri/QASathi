@@ -684,6 +684,26 @@ function checkStep(
   }
 
   for (const param of REQUIRED_PARAMETERS[stepType]) {
+    // A page-object reference identifies the element on its own, so
+    // object/field are not also required (the Runner resolves them
+    // from page-objects.json). Live proof 2026-12-19: page-object
+    // lookup/setField steps were rejected before they could run.
+    if (
+      (param.name === 'object' || param.name === 'field') &&
+      isNonEmptyString(step.pageObject) &&
+      isNonEmptyString(step.pageObjectField)
+    ) {
+      continue;
+    }
+    // A record screen is identified by object + recordId; "screen"
+    // only distinguishes New/List/Edit when there is no record.
+    if (
+      stepType === 'ui.screen' &&
+      param.name === 'screen' &&
+      isNonEmptyString(step.recordId)
+    ) {
+      continue;
+    }
     checkRequiredParameter(step, path, stepType, param, errors);
   }
   checkCrossFieldRules(step, path, stepType, errors);

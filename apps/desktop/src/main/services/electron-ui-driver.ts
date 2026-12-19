@@ -67,6 +67,67 @@ export function chooseLookupOption(
   };
 }
 
+/**
+ * Search terms to try for a lookup, in order. Searching the full
+ * record name intermittently returns no rows for names with numeric
+ * suffixes (live proof 2026-12-19: full name, dropdown closed, no
+ * results; prefix, result row at once), so search a prefix first and
+ * select the exact value. A digit-bearing token goes first when the
+ * name has one, because a plain prefix can match too many records to
+ * show the exact one; the full name is the last resort. An explicit searchText different
+ * from the value is respected as-is. Exported for unit tests.
+ */
+export function lookupSearchTexts(value: string, searchText?: string): string[] {
+  const raw = String(searchText ?? value);
+  if (raw !== value) return [raw];
+  const out: string[] = [];
+  const push = (text: string) => {
+    const clean = text.trim();
+    if (clean && !out.includes(clean)) out.push(clean);
+  };
+  const tokens = raw.split(/\s+/).filter((t) => t.length >= 3);
+  // A digit-bearing token (a record number, a date stamp) is the most
+  // distinctive part of the name: a plain prefix can match so many
+  // records that the exact one is not in the first results shown
+  // (live proof 2026-12-19: five other "Wave1A Account …" rows).
+  // Search it with the token before it ("Account 855077"): the digit
+  // token alone can return no rows for a freshly created record.
+  const digitIndex = tokens
+    .map((t, i) => ({ t, i, digits: (t.match(/\d/g) ?? []).length }))
+    .filter((x) => x.digits > 0)
+    .sort((a, b) => b.digits - a.digits)[0]?.i;
+  if (digitIndex !== undefined && digitIndex > 0) {
+    push(`${tokens[digitIndex - 1]} ${tokens[digitIndex]}`);
+  } else if (digitIndex !== undefined) {
+    push(tokens[digitIndex]);
+  }
+  if (raw.length > 14) push(raw.slice(0, 14));
+  if (tokens.length > 1) {
+    push([...tokens].sort((a, b) => b.length - a.length)[0]);
+  }
+  push(raw);
+  return out;
+}
+
+/**
+ * Format an ISO date (YYYY-MM-DD) the way the org's date field
+ * expects, from the format hint rendered near the field
+ * ("Format: 31/12/2024" is day-first, "12/31/2024" month-first).
+ * Typing the ISO value into a day-first field is rejected on save
+ * (live proof 2026-12-19). No hint means ISO, which Lightning date
+ * inputs also accept in some locales. Exported for unit tests.
+ */
+export function formatDateForField(iso: string, hint: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!match) return iso;
+  const [, year, month, day] = match;
+  if (/31\/12\/|dd\/mm|d\/m\/y/i.test(hint)) return `${day}/${month}/${year}`;
+  if (/12\/31\/|mm\/dd|m\/d\/y/i.test(hint)) return `${month}/${day}/${year}`;
+  if (/31-12-|dd-mm/i.test(hint)) return `${day}-${month}-${year}`;
+  if (/12-31-|mm-dd/i.test(hint)) return `${month}-${day}-${year}`;
+  return iso;
+}
+
 /** Page-side helpers injected into Lightning; exported for unit tests. */
 export const DRIVER_PAGE_SCRIPT = `
 function deepAll(root, sel, out) {
@@ -99,13 +160,28 @@ function findByLabel(labels) {
         // is null there, but the shadow root itself is queryable.
         var host = labelEls[i].parentElement ||
           (labelEls[i].getRootNode ? labelEls[i].getRootNode() : null);
-        var input = host && host.querySelector
-          ? host.querySelector('input, textarea, select, button[role="combobox"], [role="combobox"]')
-          : null;
-        if (input) return input;
-        if (host && host.querySelector) {
-          var byAria = host.querySelector('[aria-label="' + labels[li] + '"]');
-          if (byAria) return byAria;
+        // Combobox/picklist controls live in nested shadow roots
+        // (lightning-combobox), so search deep and climb a few
+        // ancestors when the immediate host has no control.
+        for (var climb = 0; climb < 5 && host; climb++) {
+          if (host.querySelectorAll) {
+            var deep = deepAll(host, 'input, textarea, select, button[role="combobox"], [role="combobox"]')
+              .filter(function (el) { return el !== labelEls[i]; });
+            if (deep.length === 1) return deep[0];
+            if (deep.length > 1 && climb > 0) {
+              var ariaMatch = deep.find(function (el) {
+                return (el.getAttribute && (el.getAttribute('aria-label') || '')).indexOf(labels[li]) >= 0;
+              });
+              if (ariaMatch) return ariaMatch;
+              break;
+            }
+            var byAria = deepAll(host, '[aria-label]').find(function (el) {
+              return el.getAttribute('aria-label') === labels[li];
+            });
+            if (byAria) return byAria;
+          }
+          host = host.parentElement || (host.parentNode && host.parentNode.host) ||
+            (host.host ? host.host.parentElement : null);
         }
         var row = labelEls[i].closest ? labelEls[i].closest('tr, .slds-form-element') : null;
         if (row) {
@@ -256,30 +332,63 @@ function findTarget(req) {
   return null;
 }
 function lookupOptionElements() {
-  return deepAll(document, '[role="option"], lightning-base-combobox-item, .slds-listbox__option, [role="listbox"] li')
-    .filter(function (el) { return isVisibleEl(el) && cleanText(el.innerText || el.textContent); });
+  // Only real result rows: picklist/lookup combobox buttons and inputs
+  // carry data-value too (the closed picklists showed up as the only
+  // "--None--" options in live proof 2026-12-19), and the grouped
+  // lookup renders a "Search Results" header row that is not a result.
+  var all = deepAll(document, '[role="option"], lightning-base-combobox-item, .slds-listbox__option')
+    .filter(function (el) {
+      if (el.tagName === 'INPUT' || el.tagName === 'BUTTON') return false;
+      if (el.getAttribute && el.getAttribute('role') === 'presentation') return false;
+      var text = cleanText(el.innerText || el.textContent);
+      return Boolean(text) && text !== 'Search Results';
+    });
+  // Nested matches (item host wrapping its option div, li wrapping
+  // both) report the same row several times; keep the deepest only.
+  all = all.filter(function (el) {
+    return !all.some(function (other) {
+      return other !== el && el.contains && el.contains(other);
+    });
+  });
+  var visible = all.filter(isVisibleEl);
+  // Shadow-DOM option hosts can report no client rects while plainly
+  // on screen (live proof 2026-12-19: result visible, none found).
+  return visible.length > 0 ? visible : all;
 }
 function lookupOptionTexts() {
   return lookupOptionElements().map(function (el) { return cleanText(el.innerText || el.textContent); });
 }
 function rowsContaining(text, scope) {
-  var rows = deepAll(scope || document, 'table tbody tr, [role="row"], tr');
-  return rows.filter(function (row) {
-    return cleanText(row.innerText || row.textContent).indexOf(text) >= 0;
-  });
+  var rows = deepAll(scope || document, 'table tbody tr, [role="row"], tr, li, [role="listitem"]')
+    .filter(function (row) {
+      return cleanText(row.innerText || row.textContent).indexOf(text) >= 0;
+    });
+  // A lookup/list option with the same text must not shadow the real
+  // table row (column reads need its cells).
+  return rows.filter(function (row) { return row.tagName === 'TR' || (row.getAttribute && row.getAttribute('role') === 'row'); })
+    .concat(rows.filter(function (row) { return !(row.tagName === 'TR' || (row.getAttribute && row.getAttribute('role') === 'row')); }));
 }
 function relatedContainer(name) {
   var headings = deepAll(document, 'h1, h2, h3, .slds-card__header-title, .slds-text-heading_small');
   for (var i = 0; i < headings.length; i++) {
     if (cleanText(headings[i].innerText || headings[i].textContent).indexOf(name) >= 0) {
+      // The heading card alone does not contain the rows (live proof
+      // 2026-12-19: container text was just "Contacts (1)"). Climb
+      // to the ancestor that actually contains rows/links, stopping
+      // before an ancestor that also contains another related list.
       var node = headings[i];
-      for (var depth = 0; depth < 6 && node; depth++) {
-        node = node.parentElement;
+      var best = headings[i].parentElement;
+      for (var depth = 0; depth < 12 && node; depth++) {
+        node = node.parentElement || (node.parentNode && node.parentNode.host);
         if (!node) break;
-        var cls = String(node.className || '');
-        if (node.tagName === 'SECTION' || node.tagName === 'ARTICLE' || cls.indexOf('slds-card') >= 0) return node;
+        var rows = deepAll(node, 'table tbody tr, [role="row"], ul li, .slds-listbox__option');
+        var links = deepAll(node, 'a');
+        if (rows.length > 0 || links.length > 2) best = node;
+        var otherHeadings = deepAll(node, 'h2, h3, .slds-card__header-title')
+          .filter(function (h) { return cleanText(h.innerText || h.textContent).indexOf(name) < 0; });
+        if (otherHeadings.length > 0 && depth > 2) break;
       }
-      return headings[i].parentElement;
+      return best;
     }
   }
   return null;
@@ -321,7 +430,13 @@ function performAction(req) {
       case 'relatedListAction': case 'relatedListAssertRow': {
         var container = relatedContainer(req.relatedList);
         if (!container) return fail('Related list "' + req.relatedList + '" was not found on this record page. Check the heading text and that the list is on the page layout.');
-        var containerText = cleanText(container.innerText || container.textContent);
+        if (container.scrollIntoView) container.scrollIntoView({ block: 'center' });
+        // Rows live in shadow DOM: innerText of the card can miss
+        // them, so also collect deep text from links/cells.
+        var deepText = deepAll(container, 'a, td, th, span, div')
+          .map(function (el) { return cleanText(el.innerText || el.textContent); })
+          .filter(Boolean).join(' | ');
+        var containerText = cleanText(container.innerText || container.textContent) + ' | ' + deepText;
         if (req.action === 'relatedListAssertRow') {
           return { ok: true, visible: containerText.indexOf(req.rowText) >= 0, text: containerText.slice(0, 500) };
         }
@@ -341,11 +456,27 @@ function performAction(req) {
         return { ok: true };
       }
       case 'listViewSelect': {
-        var direct = findByText(req.listView, 'button, a, [role="option"], [role="menuitem"]', true);
-        if (direct) { direct.click(); return { ok: true }; }
-        var picker = deepAll(document, 'button[title="Select List View"], button[aria-label*="Select List View"]')[0];
-        if (picker) { picker.click(); return { ok: false, error: 'PICKER_OPEN' }; }
-        return fail('List view "' + req.listView + '" was not found. Open the list view picker and check the exact name.');
+        var direct = findByText(req.listView, 'button, a, [role="option"], [role="menuitem"], li, span, div', true);
+        if (direct && isVisibleEl(direct)) {
+          var clickTarget = direct.closest ? (direct.closest('button, a, [role="option"], [role="menuitem"], li') || direct) : direct;
+          clickTarget.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
+          clickTarget.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true }));
+          clickTarget.click();
+          return { ok: true };
+        }
+        var picker = deepAll(document, 'button[title*="List View" i], button[aria-label*="List View" i], [title*="List View" i], lightning-button-icon[title*="List View" i], button[aria-label*="Select a List View" i]')
+          .filter(isVisibleEl)[0];
+        if (picker) {
+          picker.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
+          picker.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true }));
+          picker.click();
+          return { ok: false, error: 'PICKER_OPEN' };
+        }
+        var visibleItems = deepAll(document, '[role="menuitem"], [role="option"], .slds-dropdown__item, li a')
+          .filter(isVisibleEl)
+          .map(function (el) { return cleanText(el.innerText || el.textContent); })
+          .filter(Boolean).slice(0, 15);
+        return fail('List view "' + req.listView + '" was not found. Visible menu items: ' + (visibleItems.join(', ') || '(none)') + '. Open the list view picker and check the exact name.');
       }
       case 'listViewSearch': {
         var searchInput = deepAll(document, 'input[placeholder*="Search this list"], input[aria-label*="Search this list"], input[type="search"]')
@@ -359,10 +490,22 @@ function performAction(req) {
       case 'tableRowClick': case 'tableRowAssert': {
         var foundRows = rowsContaining(req.rowText);
         var foundRow = foundRows[0];
+        if (!foundRow) {
+          // Related lists render entries as links/cards, not table
+          // rows; a visible link with the row text is the entry.
+          var linkRow = deepAll(document, 'a, [role="listitem"], .slds-media, article, section')
+            .filter(isVisibleEl)
+            .find(function (el) { return cleanText(el.innerText || el.textContent).indexOf(req.rowText) >= 0; });
+          if (linkRow) foundRow = linkRow;
+        }
         if (req.action === 'tableRowClick') {
           if (!foundRow) return fail('Table row containing "' + req.rowText + '" was not found. It may be on another page of the table or filtered out.');
-          var link = foundRow.querySelector ? foundRow.querySelector('a') : null;
-          (link || foundRow).click();
+          var links = deepAll(foundRow, 'a');
+          var link = links.find(function (a) { return cleanText(a.innerText || a.textContent).indexOf(req.rowText) >= 0; }) || links[0];
+          var clickEl = link || foundRow;
+          clickEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
+          clickEl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true }));
+          clickEl.click();
           return { ok: true };
         }
         var result = { ok: true, visible: Boolean(foundRow), text: foundRow ? cleanText(foundRow.innerText || foundRow.textContent) : '' };
@@ -656,14 +799,66 @@ export class ElectronUiDriver {
     }
   }
 
+  /** loadURL with a hard timeout: a stuck page load must fail the
+   * step with a clear error, never hang the run (Add & Do included). */
+  async #load(url: string, what: string): Promise<void> {
+    const win = await this.#ensureWindow();
+    const timeout = this.#options.timeoutMs ?? 60_000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        // One retry on transient load failures (ERR_FAILED /
+        // ERR_ABORTED during Lightning redirects).
+        win.loadURL(url).catch(async (error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          if (!/ERR_FAILED|ERR_ABORTED|ERR_TIMED_OUT/.test(message)) throw error;
+          await new Promise((r) => setTimeout(r, 1500));
+          return win.loadURL(url);
+        }),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `Timed out after ${Math.round(timeout / 1000)} seconds loading ${what}. ` +
+                    'Check the org connection and network, then run again.',
+                ),
+              ),
+            timeout,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async connect(_connection: string): Promise<void> {
     this.#frameMatch = undefined;
-    const win = await this.#ensureWindow();
-    await win.loadURL(this.#options.frontDoorUrl);
-    await this.#waitFor(
-      `document.body && document.body.innerText.length > 50 && !/login/i.test(document.title)`,
-      'the Salesforce session',
-    );
+    await this.#load(this.#options.frontDoorUrl, 'the Salesforce session');
+    // Fail fast on the login page (expired/invalidated session)
+    // instead of waiting out the full ready timeout.
+    const timeout = this.#options.timeoutMs ?? 60_000;
+    const started = Date.now();
+    for (;;) {
+      const state = await this.#js<string>(`(() => {
+        var text = document.body ? document.body.innerText : '';
+        if (/login/i.test(document.title) || /\\/login|secur\\/frontdoor/.test(location.pathname) && text.length < 500) return 'LOGIN';
+        if (document.querySelector('input[type="password"]')) return 'LOGIN';
+        return text.length > 50 ? 'READY' : 'PENDING';
+      })()`).catch(() => 'PENDING');
+      if (state === 'READY') return;
+      if (state === 'LOGIN' && Date.now() - started > 3000) {
+        throw new Error(
+          'Salesforce showed the login page instead of the org, so the session is no longer valid. ' +
+            'Reconnect the org in Connections, then run again.',
+        );
+      }
+      if (Date.now() - started > timeout) {
+        throw new Error('Timed out waiting for the Salesforce session to become ready on the page.');
+      }
+      await new Promise((r) => setTimeout(r, 750));
+    }
   }
 
   async navigateScreen(
@@ -671,7 +866,6 @@ export class ElectronUiDriver {
     variables: Readonly<Record<string, string>>,
   ): Promise<void> {
     this.#frameMatch = undefined;
-    const win = await this.#ensureWindow();
     const base = this.#options.baseUrl.replace(/\/$/, '');
     const object = step.object ?? '';
     const screen = (step.screen ?? '').toLowerCase();
@@ -683,7 +877,7 @@ export class ElectronUiDriver {
       : screen === 'new'
         ? `${base}/lightning/o/${object}/new`
         : `${base}/lightning/o/${object}/list?filterName=__Recent`;
-    await win.loadURL(url);
+    await this.#load(url, `the ${object} ${screen || 'list'} screen`);
     await this.#waitFor(
       `document.body && document.body.innerText.length > 50`,
       `${object} ${screen || 'list'} screen`,
@@ -692,12 +886,85 @@ export class ElectronUiDriver {
     await new Promise((r) => setTimeout(r, 2500));
   }
 
+  /**
+   * Type into a field with real input events (mouse click to focus,
+   * Ctrl+A, Backspace, trusted text insertion via the debugger
+   * protocol). Synthetic execCommand/input events set the DOM value
+   * in the runner window without updating the Lightning component
+   * state, so the value vanished on save (live proof 2026-12-19:
+   * Last Name and Product Name empty at save). Returns true only
+   * when the field value afterwards equals the typed text.
+   */
+  async #trustedType(
+    labels: string[],
+    selector: string | undefined,
+    text: string,
+  ): Promise<boolean> {
+    const rect = await this.#js<{ x: number; y: number } | null>(`(() => { try {
+      ${DRIVER_PAGE_SCRIPT}
+      var input = findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(selector ?? null)} });
+      if (!input || input.tagName === 'LABEL') return null;
+      if (input.scrollIntoView) input.scrollIntoView({ block: 'center' });
+      input.focus();
+      var r = input.getBoundingClientRect ? input.getBoundingClientRect() : null;
+      return r && r.width > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+    } catch { return null; } })()`).catch(() => null);
+    if (!rect) return false;
+    try {
+      const win = await this.#ensureWindow();
+      win.focus();
+      win.webContents.focus();
+      const x = Math.round(rect.x);
+      const y = Math.round(rect.y);
+      win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+      win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+      win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+      if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3');
+      const key = async (type: string, keyName: string, code: string, vk: number, modifiers = 0) =>
+        win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
+          type, key: keyName, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers,
+        });
+      await key('keyDown', 'a', 'KeyA', 65, 2);
+      await key('keyUp', 'a', 'KeyA', 65, 2);
+      await key('keyDown', 'Backspace', 'Backspace', 8);
+      await key('keyUp', 'Backspace', 'Backspace', 8);
+      await win.webContents.debugger.sendCommand('Input.insertText', { text });
+      // Tab out like a user: compound fields (lightning-input-name)
+      // commit their value on blur, and a synthetic Save click right
+      // after typing otherwise saves with the field still empty
+      // (live proof 2026-12-19: Last Name present, save said missing).
+      await key('keyDown', 'Tab', 'Tab', 9);
+      await key('keyUp', 'Tab', 'Tab', 9);
+      await new Promise((r) => setTimeout(r, 250));
+      const landed = await this.#js<string>(`(() => { try {
+        ${DRIVER_PAGE_SCRIPT}
+        var input = findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(selector ?? null)} });
+        return input ? String(input.value || '') : '';
+      } catch { return ''; } })()`).catch(() => '');
+      return landed === text;
+    } catch {
+      return false;
+    }
+  }
+
   async setField(step: SetFieldStepLike): Promise<void> {
     const labels = labelCandidates(step);
     await this.#waitFor(
       `(() => { ${DRIVER_PAGE_SCRIPT} return Boolean(findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(step.selector ?? null)} })); })()`,
       `the ${labels[0] ?? step.field ?? 'field'} field`,
     );
+    const kind = await this.#js<string>(`(() => { try {
+      ${DRIVER_PAGE_SCRIPT}
+      var input = findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(step.selector ?? null)} });
+      if (!input) return 'NOT_FOUND';
+      if (input.tagName === 'LABEL') return 'LABEL_ONLY';
+      if (input.tagName === 'SELECT') return 'SELECT';
+      if (input.getAttribute && input.getAttribute('role') === 'combobox') return 'COMBOBOX';
+      return 'TEXT';
+    } catch (e) { return 'ERR ' + e.message; } })()`);
+    if (kind === 'TEXT' && await this.#trustedType(labels, step.selector, String(step.value))) {
+      return;
+    }
     const result = await this.#js<string>(`(() => { try {
       ${DRIVER_PAGE_SCRIPT}
       var input = findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(step.selector ?? null)} });
@@ -739,6 +1006,12 @@ export class ElectronUiDriver {
     if (!result.startsWith('SET')) {
       throw new Error(`Could not set ${labels[0] ?? step.field} to "${step.value}": ${result}`);
     }
+    if (kind === 'TEXT' && result !== `SET ${step.value}`) {
+      throw new Error(
+        `Set ${labels[0] ?? step.field} to "${step.value}" but the field shows "${result.slice(4)}". ` +
+          'The field may be read-only or reformatting the value.',
+      );
+    }
   }
 
   async click(step: { label: string }): Promise<void> {
@@ -746,14 +1019,41 @@ export class ElectronUiDriver {
       `(() => { ${DRIVER_PAGE_SCRIPT} return deepAll(document, 'button, a, [role="button"], [role="menuitem"]').some(e => cleanText(e.innerText || e.textContent) === ${JSON.stringify(step.label)}); })()`,
       `the ${step.label} button`,
     );
-    const result = await this.#js<string>(`(() => { try {
+    const rect = await this.#js<{ x: number; y: number } | null>(`(() => { try {
       ${DRIVER_PAGE_SCRIPT}
       var els = deepAll(document, 'button, a, [role="button"], [role="menuitem"]');
       var el = els.find(e => cleanText(e.innerText || e.textContent) === ${JSON.stringify(step.label)});
-      if (!el) return 'NOT_FOUND';
-      el.click();
-      return 'CLICKED';
-    } catch (e) { return 'ERR ' + e.message; } })()`);
+      if (!el) return null;
+      if (el.scrollIntoView) el.scrollIntoView({ block: 'center' });
+      var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      return r && r.width > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+    } catch { return null; } })()`).catch(() => null);
+    let result = 'NOT_FOUND';
+    if (rect) {
+      try {
+        const win = await this.#ensureWindow();
+        win.focus();
+        win.webContents.focus();
+        const x = Math.round(rect.x);
+        const y = Math.round(rect.y);
+        win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+        win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+        win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+        result = 'CLICKED';
+      } catch {
+        result = 'NOT_FOUND';
+      }
+    }
+    if (result !== 'CLICKED') {
+      result = await this.#js<string>(`(() => { try {
+        ${DRIVER_PAGE_SCRIPT}
+        var els = deepAll(document, 'button, a, [role="button"], [role="menuitem"]');
+        var el = els.find(e => cleanText(e.innerText || e.textContent) === ${JSON.stringify(step.label)});
+        if (!el) return 'NOT_FOUND';
+        el.click();
+        return 'CLICKED';
+      } catch (e) { return 'ERR ' + e.message; } })()`);
+    }
     if (result !== 'CLICKED') throw new Error(`Could not click ${step.label}: ${result}`);
     await new Promise((r) => setTimeout(r, 3000));
   }
@@ -841,55 +1141,209 @@ export class ElectronUiDriver {
   async lookup(step: SetFieldStepLike & { searchText?: string; match?: string }): Promise<void> {
     const labels = labelCandidates(step);
     const value = String(step.value ?? '');
-    const searchText = String(step.searchText ?? value);
     if (!value) throw new Error('Lookup step needs a value (the record name to select).');
+    const searchTexts = lookupSearchTexts(value, step.searchText);
+    let searchText = searchTexts[0];
     await this.#waitFor(
       `(() => { ${DRIVER_PAGE_SCRIPT} return Boolean(findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(step.selector ?? null)} })); })()`,
       `the ${labels[0] ?? step.field ?? 'lookup'} field`,
     );
-    const typed = await this.#js<string>(`(() => { try {
-      ${DRIVER_PAGE_SCRIPT}
-      var input = findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(step.selector ?? null)} });
-      if (!input || input.tagName === 'LABEL') return 'NOT_FOUND';
-      input.focus();
-      input.click();
-      setInputValue(input, ${JSON.stringify(searchText)});
-      return 'TYPED';
-    } catch (e) { return 'ERR ' + e.message; } })()`);
-    if (typed !== 'TYPED') {
-      throw new Error(
-        `Lookup field "${labels[0] ?? step.field ?? ''}" was found by label but has no editable input on this screen (${typed}).`,
-      );
-    }
-    const timeout = this.#options.timeoutMs ?? 60_000;
-    const deadline = Date.now() + Math.min(timeout, 30_000);
-    let texts: string[] = [];
-    for (;;) {
-      texts = await this.#js<string[]>(`(() => { ${DRIVER_PAGE_SCRIPT} return lookupOptionTexts(); })()`)
-        .catch(() => [] as string[]);
-      if (texts.length > 0) break;
-      if (Date.now() > deadline) {
+    const typeSearch = async (): Promise<void> => {
+      if (await this.#trustedType(labels, step.selector, searchText)) return;
+      const typed = await this.#js<string>(`(async () => { try {
+        ${DRIVER_PAGE_SCRIPT}
+        var input = findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(step.selector ?? null)} });
+        if (!input || input.tagName === 'LABEL') return 'NOT_FOUND';
+        input.focus();
+        input.click();
+        document.execCommand('selectAll', false, null);
+        document.execCommand('delete', false, null);
+        // Type like a user: the combobox search is driven by input
+        // events per keystroke; setting the value in one shot can
+        // leave the component searching a partial term.
+        var text = ${JSON.stringify(searchText)};
+        for (var i = 0; i < text.length; i++) {
+          document.execCommand('insertText', false, text[i]);
+          input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          await new Promise(function (r) { setTimeout(r, 25); });
+        }
+        if (input.value !== text) setInputValue(input, text);
+        return 'TYPED ' + input.value;
+      } catch (e) { return 'ERR ' + e.message; } })()`);
+      // typed is "TYPED <value>" on success
+      if (!typed.startsWith('TYPED')) {
         throw new Error(
-          `Lookup "${labels[0] ?? step.field ?? ''}" showed no results for "${searchText}". ` +
-            'Check the spelling, or that a matching record exists and is visible to this user.',
+          `Lookup field "${labels[0] ?? step.field ?? ''}" was found by label but has no editable input on this screen (${typed}).`,
         );
       }
-      await new Promise((r) => setTimeout(r, 400));
+    };
+    const timeout = this.#options.timeoutMs ?? 60_000;
+    // Find-and-click must be atomic in one page evaluation: the
+    // result list re-renders while searching ("Search Results"
+    // placeholders come and go), so an index captured from an
+    // earlier snapshot points at a vanished element (live proof
+    // 2026-12-19). Poll until the exact result is present, click it
+    // in the same evaluation, then verify the selection landed.
+    // Lightning lookup items select on mousedown, not click alone.
+    const maxAttempts = Math.max(3, searchTexts.length);
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      // Retype on retry with the next search term: a search typed
+      // before the combobox finished mounting (or before search
+      // indexing caught up) shows no results at all, and one term
+      // can match too many records to show the exact one while
+      // another finds it at once (live proof 2026-12-19).
+      searchText = searchTexts[Math.min(attempt - 1, searchTexts.length - 1)];
+      await typeSearch();
+      const deadline = Date.now() + Math.min(timeout, 20_000);
+      let lastTexts: string[] = [];
+      let clicked = '';
+      for (;;) {
+        const result = await this.#js<{ clicked: boolean; texts: string[]; x?: number; y?: number }>(`(() => { try {
+          ${DRIVER_PAGE_SCRIPT}
+          var options = lookupOptionElements();
+          var texts = options.map(function (el) { return cleanText(el.innerText || el.textContent); });
+          var value = ${JSON.stringify(value)};
+          var firstLine = function (t) { return t.split(/\\s{2,}/)[0].trim(); };
+          var index = texts.findIndex(function (t) { return t === value || firstLine(t) === value; });
+          if (index < 0 && ${JSON.stringify(step.match ?? '')} === 'contains') {
+            var contains = texts.map(function (t, i) { return { t: t, i: i }; })
+              .filter(function (x) { return x.t.toLowerCase().indexOf(value.toLowerCase()) >= 0; });
+            if (contains.length === 1) index = contains[0].i;
+          }
+          if (index < 0) return { clicked: false, texts: texts };
+          // Click the deepest exact-match element: the combobox item
+          // host ignores synthetic clicks, its inner option div
+          // selects (live proof 2026-12-19).
+          var exact = options.filter(function (el, i) { return texts[i] === value || firstLine(texts[i]) === value; });
+          var option = exact[exact.length - 1] || options[index];
+          var inner = deepAll(option, 'div, span, li').filter(function (el) {
+            return cleanText(el.innerText || el.textContent) === value;
+          });
+          if (inner.length) option = inner[inner.length - 1];
+          // Synthetic sequence on every exact-match element (host and
+          // inner): some Lightning builds select on host mousedown.
+          exact.forEach(function (el) {
+            el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
+            el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, cancelable: true }));
+            if (el.click) el.click();
+          });
+          if (option.scrollIntoView) option.scrollIntoView({ block: 'center' });
+          var rect = option.getBoundingClientRect ? option.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+          // Synthetic clicks do not select Lightning lookup items;
+          // the driver sends a real mouse event at these coordinates.
+          return { clicked: true, texts: texts, x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        } catch (e) { return { clicked: false, texts: ['ERR ' + e.message] }; } })()`)
+          .catch(() => ({ clicked: false, texts: [] as string[], x: 0, y: 0 }));
+        lastTexts = result.texts;
+        if (result.clicked) {
+          const win = await this.#ensureWindow();
+          const x = Math.round(result.x ?? 0);
+          const y = Math.round(result.y ?? 0);
+          // Zero-size option hosts report 0,0; clicking there blurs
+          // the combobox and closes the list.
+          if (x > 0 && y > 0) {
+            win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+            win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+            win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+          }
+          clicked = 'CLICKED';
+          break;
+        }
+        if (Date.now() > deadline) {
+          if (attempt < maxAttempts) break;
+          const choice = chooseLookupOption(lastTexts, value, step.match);
+          throw new Error(
+            choice.ok
+              ? `Lookup result "${value}" disappeared before it could be selected. Visible options were: ${lastTexts.join(', ')}.`
+              : lastTexts.length === 0
+                ? `Lookup "${labels[0] ?? step.field ?? ''}" showed no results for "${searchText}". Check the spelling, or that a matching record exists and is visible to this user.`
+                : choice.error,
+          );
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      if (!clicked) continue;
+      const verifyDeadline = Date.now() + 9000;
+      let keyboardTried = false;
+      for (;;) {
+        const state = await this.#js<string>(`(() => { try {
+          ${DRIVER_PAGE_SCRIPT}
+          var pills = deepAll(document, '.slds-pill, lightning-pill, .slds-pill__label, [data-pill]');
+          var pillText = pills.map(function (p) { return cleanText(p.innerText || p.textContent); }).join(' | ');
+          if (pillText.indexOf(${JSON.stringify(value)}) >= 0) return 'SELECTED_PILL';
+          var input = findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(step.selector ?? null)} });
+          var bodyText = document.body ? document.body.innerText : '';
+          if (/Select an option from the picklist/.test(bodyText)) return 'UNSELECTED_ERROR';
+          var openOptions = lookupOptionTexts().length;
+          // The selected pill renders as the combobox input holding
+          // the record name with a clear-selection button; the pill
+          // text itself is not reliably readable through shadow DOM,
+          // and the closed dropdown's options stay in the DOM
+          // (live proof 2026-12-19: pill visibly selected, verify
+          // still PENDING).
+          var clearButton = deepAll(document, 'button, [role="button"]').find(function (b) {
+            var label = (b.getAttribute && b.getAttribute('aria-label')) || '';
+            return /^Clear .* Selection$/.test(label) &&
+              ${JSON.stringify(labels)}.some(function (l) { return label.indexOf(l) >= 0; });
+          });
+          if (input && input.value === ${JSON.stringify(value)} && clearButton) return 'SELECTED_PILL';
+          var expanded = input && input.getAttribute ? input.getAttribute('aria-expanded') : null;
+          if (input && input.value === ${JSON.stringify(value)} && expanded !== 'true' &&
+              ${JSON.stringify(searchText)} !== ${JSON.stringify(value)}) return 'SELECTED_VALUE';
+          if (input && input.value === ${JSON.stringify(value)} && openOptions === 0) return 'SELECTED_VALUE';
+          return 'PENDING pill=' + pillText.slice(0, 80) + ' input=' + (input ? String(input.value || '') : '?') + ' openOptions=' + openOptions;
+        } catch (e) { return 'ERR ' + e.message; } })()`).catch((e) => `ERR ${String(e).slice(0, 100)}`);
+        if (state.startsWith('SELECTED')) return;
+        if (false && !keyboardTried && Date.now() > verifyDeadline - 6500) {
+          // Option hosts report zero-size rects, so coordinate clicks
+          // can miss entirely; keyboard selection is the reliable
+          // path (live proof 2026-12-19: ArrowDown, ArrowDown, Enter
+          // selects the exact result).
+          keyboardTried = true;
+          await this.#js(`(() => { try {
+            ${'${DRIVER_PAGE_SCRIPT}'}
+            var input = findTarget({ labels: ${'${JSON.stringify(labels)}'}, selector: ${'${JSON.stringify(step.selector ?? null)}'} });
+            if (input && input.focus) input.focus();
+            return 'FOCUSED';
+          } catch (e) { return 'ERR ' + e.message; } })()`).catch(() => 'ERR');
+          const win = await this.#ensureWindow();
+          win.focus();
+          win.webContents.focus();
+          // sendInputEvent keys do not reach the combobox when the
+          // runner window is not the OS-focused window; the debugger
+          // protocol input path does (live proof 2026-12-19).
+          try {
+            if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3');
+            for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) {
+              const vk = key === 'Enter' ? 13 : 40;
+              await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
+                type: 'keyDown', key, code: key, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk,
+              });
+              await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
+                type: 'keyUp', key, code: key, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk,
+              });
+              await new Promise((r) => setTimeout(r, 350));
+            }
+          } catch {
+            for (const keyCode of ['Down', 'Down', 'Return']) {
+              win.webContents.sendInputEvent({ type: 'keyDown', keyCode });
+              win.webContents.sendInputEvent({ type: 'keyUp', keyCode });
+              await new Promise((r) => setTimeout(r, 350));
+            }
+          }
+        }
+        if (Date.now() > verifyDeadline) {
+          if (attempt === maxAttempts) {
+            throw new Error(
+              `Lookup "${labels[0] ?? step.field ?? ''}" did not select "${value}" (${state}). ` +
+                'The result was clicked but no selection landed; check that the record is selectable on this screen.',
+            );
+          }
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 500));
+      }
     }
-    const choice = chooseLookupOption(texts, value, step.match);
-    if (!choice.ok) throw new Error(choice.error);
-    const clicked = await this.#js<string>(`(() => { try {
-      ${DRIVER_PAGE_SCRIPT}
-      var options = lookupOptionElements();
-      var option = options[${choice.index}];
-      if (!option) return 'GONE';
-      option.click();
-      return 'CLICKED';
-    } catch (e) { return 'ERR ' + e.message; } })()`);
-    if (clicked !== 'CLICKED') {
-      throw new Error(`Lookup result "${value}" disappeared before it could be selected. Visible options were: ${texts.join(', ')}.`);
-    }
-    await new Promise((r) => setTimeout(r, 800));
   }
 
   /** Generic handler for the extended UI steps (tables, frames, drag, ...). */
@@ -906,6 +1360,38 @@ export class ElectronUiDriver {
     });
     const req = { ...request, labels };
 
+    if (action === 'datePicker') {
+      const iso = String(request.value ?? '');
+      if (!/^\d{4}-\d{2}-\d{2}/.test(iso)) {
+        throw new Error(`Date value "${iso}" is not in YYYY-MM-DD form. Use an ISO date, for example 2027-01-31.`);
+      }
+      await this.#waitFor(
+        `(() => { ${DRIVER_PAGE_SCRIPT} return Boolean(findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(request.selector ?? null)} })); })()`,
+        `the ${labels[0] ?? 'date'} field`,
+      );
+      const hint = await this.#js<string>(`(() => { try {
+        ${DRIVER_PAGE_SCRIPT}
+        var input = findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(request.selector ?? null)} });
+        var parts = [];
+        if (input) {
+          parts.push(input.placeholder || '');
+          var node = input;
+          for (var i = 0; i < 6 && node; i++) {
+            node = node.parentElement || (node.parentNode && node.parentNode.host);
+            if (node && node.innerText) parts.push(node.innerText.slice(0, 400));
+          }
+        }
+        return parts.join(' | ');
+      } catch { return ''; } })()`).catch(() => '');
+      const formatted = formatDateForField(iso, hint);
+      if (await this.#trustedType(labels, request.selector as string | undefined, formatted)) {
+        return { value: formatted };
+      }
+      throw new Error(
+        `Could not set the ${labels[0] ?? 'date'} date to ${formatted}. ` +
+          'Check the field is editable on this screen.',
+      );
+    }
     if (action === 'lookup') {
       await this.lookup(request as never);
       return {};
@@ -1015,6 +1501,60 @@ export class ElectronUiDriver {
               ? `App "${String(request.appName ?? '')}" was not found in the App Launcher. Check the exact app name and that this user can access it.`
               : (result.error ?? `List view "${String(request.listView ?? '')}" was not found.`),
           );
+        }
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+    // Related lists and tables lazy-load after the tab/screen opens:
+    // poll assert-style actions instead of a single shot that reads
+    // an empty card (live proof 2026-12-19: "Visible rows: Contacts").
+    if (action === 'setChecked' || action === 'assertChecked') {
+      // Fields below the modal fold may not render until scrolled.
+      const deadline = Date.now() + 20_000;
+      for (;;) {
+        const result = await this.#performInPageRaw(req);
+        if (result.ok) return result;
+        if (Date.now() > deadline) throw new Error(result.error ?? `${action} failed.`);
+        await this.#js(`(() => {
+          var scrollers = [...document.querySelectorAll('.slds-modal__content, .slds-scrollable_y, [class*="scrollable"]')];
+          scrollers.forEach(function (el) { el.scrollTop += 600; el.dispatchEvent(new Event('scroll', { bubbles: true })); });
+          window.scrollBy(0, 600);
+          return true;
+        })()`).catch(() => undefined);
+        // Real wheel input: virtualized modal fields render on
+        // genuine scroll, not scrollTop assignment alone.
+        try {
+          const win = await this.#ensureWindow();
+          if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3');
+          const [w, h] = win.getContentSize();
+          await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+            type: 'mouseWheel', x: Math.round(w / 2), y: Math.round(h / 2), deltaX: 0, deltaY: 700,
+          });
+        } catch { /* scrollTop path already tried */ }
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+    if (
+      action === 'relatedListAssertRow' ||
+      action === 'tableRowAssert' ||
+      action === 'relatedListAction' ||
+      action === 'tableRowClick'
+    ) {
+      const deadline = Date.now() + 20_000;
+      for (;;) {
+        const result = await this.#performInPageRaw(req);
+        if (result.ok && result.visible !== false) {
+          await new Promise((r) => setTimeout(r, 600));
+          if (action === 'tableRowClick' || action === 'relatedListAction') {
+            // Navigation/modal opens asynchronously; give it a beat
+            // so the next assert sees the new page.
+            await new Promise((r) => setTimeout(r, 3000));
+          }
+          return result;
+        }
+        if (Date.now() > deadline) {
+          if (result.ok) return result; // visible:false is the honest failure
+          throw new Error(result.error ?? `${action} failed.`);
         }
         await new Promise((r) => setTimeout(r, 700));
       }

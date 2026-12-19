@@ -1,9 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   TestManagementService,
+  analyticsRunsFromState,
+  coverageByObject,
   dashboard,
   demoState,
+  durationStats,
   emptyState,
+  flakyTests,
+  passRateTrendFromRuns,
+  recentRuns,
+  type AnalyticsRun,
   type CycleItemStatus,
   type DefectSeverity,
   type Suite,
@@ -67,12 +74,265 @@ function SuiteTree({ suites, parentId, depth }: { suites: Suite[]; parentId?: st
   );
 }
 
+function formatDuration(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  return `${Math.floor(ms / 60_000)} m ${Math.round((ms % 60_000) / 1000)} s`;
+}
+
+/**
+ * Dashboard analytics from actual executions: runs recorded against
+ * cycles plus the Runner history of this project. Nothing is
+ * estimated — with no executions the section explains how to get
+ * real data instead of showing invented numbers.
+ */
+function AnalyticsSection({
+  state,
+  history,
+  onOpenExecutions,
+  onRefreshHistory,
+}: {
+  state: TestManagementState;
+  history: RunRecord[];
+  onOpenExecutions?: () => void;
+  onRefreshHistory?: () => Promise<string | null>;
+}) {
+  const [bucket, setBucket] = useState<'day' | 'week'>('day');
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState('');
+
+  const runs = useMemo<AnalyticsRun[]>(() => {
+    const seen = new Set<string>();
+    const merged: AnalyticsRun[] = [];
+    for (const run of analyticsRunsFromState(state)) {
+      seen.add(run.id);
+      merged.push(run);
+    }
+    for (const record of history) {
+      if (seen.has(record.id)) continue;
+      merged.push({
+        id: record.id,
+        testId: record.testName,
+        testName: record.testName,
+        status: record.status,
+        startedAt: record.startedAt,
+        finishedAt: record.finishedAt,
+        durationMs: record.durationMs,
+        ...(record.flaky ? { flaky: true } : {}),
+        ...(record.attempts ? { attempts: record.attempts } : {}),
+        source: 'runner',
+      });
+    }
+    return merged;
+  }, [state, history]);
+
+  const trend = useMemo(() => passRateTrendFromRuns(runs, { bucket }), [runs, bucket]);
+  const flaky = useMemo(() => flakyTests(runs), [runs]);
+  const durations = useMemo(() => durationStats(runs), [runs]);
+  const recent = useMemo(() => recentRuns(runs, 8), [runs]);
+  const coverage = useMemo(() => coverageByObject(state), [state]);
+  const hasRuns = runs.length > 0;
+
+  const refresh = async () => {
+    if (!onRefreshHistory) return;
+    setRefreshing(true);
+    setRefreshError('');
+    const error = await onRefreshHistory();
+    setRefreshing(false);
+    if (error) setRefreshError(error);
+  };
+
+  return (
+    <section className="tm-analytics" aria-label="Run analytics">
+      <div className="tm-analytics-head">
+        <div>
+          <h2>Run analytics</h2>
+          <p className="tm-muted">
+            {hasRuns
+              ? `From ${runs.length} actual execution${runs.length === 1 ? '' : 's'} in this project (Runner history and recorded cycle runs).`
+              : 'Pass-rate trend, flaky tests, durations and recent runs from actual executions.'}
+          </p>
+        </div>
+        <div className="tm-analytics-controls">
+          <div className="tm-bucket-toggle" role="group" aria-label="Trend bucket">
+            {(['day', 'week'] as const).map((option) => (
+              <button
+                key={option}
+                className={bucket === option ? 'active' : ''}
+                disabled={!hasRuns}
+                title={
+                  hasRuns
+                    ? `Group the pass-rate trend by ${option}`
+                    : 'Run a test first; the trend appears from real executions.'
+                }
+                onClick={() => setBucket(option)}
+              >
+                By {option}
+              </button>
+            ))}
+          </div>
+          <button
+            className="btn secondary"
+            disabled={!onRefreshHistory || refreshing}
+            title={
+              onRefreshHistory
+                ? 'Re-read the Runner history for this project'
+                : 'Runner history refresh is unavailable in this view.'
+            }
+            onClick={() => void refresh()}
+          >
+            {refreshing ? 'Refreshing…' : 'Refresh run history'}
+          </button>
+        </div>
+      </div>
+      {refreshError && <p className="tm-notice" role="alert">{refreshError}</p>}
+
+      {!hasRuns ? (
+        <div className="tm-empty tm-analytics-empty">
+          <h3>No run history yet</h3>
+          <p>
+            Analytics come from actual executions, so there is nothing to show until a test runs.
+            Connect an org and press <strong>Run test</strong> in Studio, or record cycle results
+            here — pass-rate trend, flaky tests, durations and recent runs will appear from that
+            real history.
+          </p>
+          {onOpenExecutions && (
+            <button className="btn secondary" onClick={onOpenExecutions}>
+              Open Executions
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="tm-analytics-grid">
+          <article className="tm-panel" aria-label="Pass rate trend">
+            <h3>Pass rate trend (by {bucket})</h3>
+            <ul className="tm-trend">
+              {trend.map((entry) => (
+                <li key={entry.bucketStart}>
+                  <span className="tm-trend-date">{entry.bucketStart}</span>
+                  <span className="tm-trend-bar" aria-hidden="true">
+                    <span style={{ width: `${entry.passRate * 100}%` }} />
+                  </span>
+                  <span>
+                    {Math.round(entry.passRate * 100)}% pass · {entry.passed}/{entry.total} passed
+                    {entry.failed > 0 ? ` · ${entry.failed} failed` : ''}
+                    {entry.aborted > 0 ? ` · ${entry.aborted} aborted` : ''}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </article>
+
+          <article className="tm-panel" aria-label="Flaky tests">
+            <h3>Flaky tests</h3>
+            {flaky.length === 0 ? (
+              <p className="tm-muted">
+                No flaky tests in this history: every test gives a stable verdict so far.
+              </p>
+            ) : (
+              <ul className="tm-analytics-list">
+                {flaky.map((entry) => (
+                  <li key={entry.testId}>
+                    <strong>{entry.testName}</strong>
+                    <span className="tm-muted">
+                      {entry.passed} passed · {entry.failed} failed
+                      {entry.aborted > 0 ? ` · ${entry.aborted} aborted` : ''}
+                      {entry.flakyRuns > 0
+                        ? ` · passed after retry ${entry.flakyRuns} time${entry.flakyRuns === 1 ? '' : 's'}`
+                        : ''}
+                      {' '}· last run {entry.lastStatus}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </article>
+
+          <article className="tm-panel" aria-label="Run durations">
+            <h3>Durations</h3>
+            {durations.count === 0 ? (
+              <p className="tm-muted">No run in this history recorded a duration.</p>
+            ) : (
+              <>
+                <p>
+                  Average {formatDuration(durations.averageMs)} · median{' '}
+                  {formatDuration(durations.medianMs)} · p95 {formatDuration(durations.p95Ms)} ·
+                  slowest run {formatDuration(durations.maxMs)} ({durations.count} timed runs)
+                </p>
+                <ul className="tm-analytics-list">
+                  {durations.slowest.map((entry) => (
+                    <li key={entry.testId}>
+                      <strong>{entry.testName}</strong>
+                      <span className="tm-muted">
+                        averages {formatDuration(entry.averageMs)} over {entry.runs} run
+                        {entry.runs === 1 ? '' : 's'} · max {formatDuration(entry.maxMs)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </article>
+
+          <article className="tm-panel" aria-label="Recent runs">
+            <h3>Recent runs</h3>
+            <ul className="tm-analytics-list">
+              {recent.map((run) => (
+                <li key={`${run.source}-${run.id}`}>
+                  <strong>{run.testName}</strong>
+                  <span className={`tm-run-status tm-run-${run.status}`}>{run.status}</span>
+                  {run.flaky && <span className="tm-run-flaky">Flaky</span>}
+                  <span className="tm-muted">
+                    {new Date(run.finishedAt ?? run.startedAt).toLocaleString()}
+                    {run.durationMs !== undefined ? ` · ${formatDuration(run.durationMs)}` : ''}
+                    {run.attempts && run.attempts > 1 ? ` · ${run.attempts} attempts` : ''}
+                    {' '}· {run.source === 'runner' ? 'Runner' : 'Cycle'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </article>
+
+          {coverage.length > 0 && (
+            <article className="tm-panel" aria-label="Coverage by object">
+              <h3>Coverage by object</h3>
+              <ul className="tm-analytics-list">
+                {coverage.map((entry) => (
+                  <li key={entry.object}>
+                    <strong>{entry.object}</strong>
+                    <span className="tm-muted">
+                      {entry.executedCases}/{entry.testCases} cases executed (
+                      {Math.round(entry.coverageRate * 100)}%) · {entry.passingCases} currently
+                      passing
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </article>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 /**
  * Test Management: plans, suites, cycles, defects and dashboards,
  * entirely in-app. State persists through the main-process JSON store
  * over IPC; demo data only appears behind ORGSAATHI_DEMO_TM=1.
  */
-export default function TestManagementView({ demo }: { demo: boolean }) {
+export default function TestManagementView({
+  demo,
+  history = [],
+  onOpenExecutions,
+  onRefreshHistory,
+}: {
+  demo: boolean;
+  /** Runner history for the open project, for dashboard analytics. */
+  history?: RunRecord[];
+  onOpenExecutions?: () => void;
+  onRefreshHistory?: () => Promise<string | null>;
+}) {
   const serviceRef = useRef<TestManagementService | null>(null);
   if (!serviceRef.current) {
     serviceRef.current = new TestManagementService(demo ? demoState() : emptyState());
@@ -178,6 +438,13 @@ export default function TestManagementView({ demo }: { demo: boolean }) {
           </p>
         </article>
       </section>
+
+      <AnalyticsSection
+        state={state}
+        history={history}
+        {...(onOpenExecutions ? { onOpenExecutions } : {})}
+        {...(onRefreshHistory ? { onRefreshHistory } : {})}
+      />
 
       {state.plans.length === 0 ? (
         <section className="tm-empty">

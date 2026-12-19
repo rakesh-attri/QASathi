@@ -257,6 +257,45 @@ export interface MultiOrgRunResult {
   }>;
 }
 
+export interface GitStatusView {
+  isRepo: boolean;
+  dir: string;
+  branch?: string;
+  head?: string;
+  clean: boolean;
+  changedFiles: Array<{ path: string; status: string }>;
+  ahead?: number;
+  behind?: number;
+  /** Origin remote URL, credentials redacted. */
+  remoteUrl?: string;
+}
+
+export interface GitInitResult {
+  status: GitStatusView;
+  created: boolean;
+  gitignoreWritten: boolean;
+}
+
+export interface GitCommitResult {
+  commit: string;
+  summary: string;
+  committedFiles: string[];
+  status: GitStatusView;
+}
+
+export interface GitSyncResult {
+  summary: string;
+  updated?: boolean;
+  status: GitStatusView;
+}
+
+export interface GitLogEntry {
+  hash: string;
+  subject: string;
+  author: string;
+  date: string;
+}
+
 export interface OrgSaathiBridge {
   getAppInfo(): Promise<AppInfo>;
   /** Start OAuth PKCE sign-in in the system browser. No password ever reaches OrgSaathi. */
@@ -415,6 +454,14 @@ export interface OrgSaathiBridge {
   }): Promise<IpcResult<MultiOrgRunResult>>;
   /** Export a run report as PDF (save dialog in main). Null means cancelled. */
   runnerExportPdfReport(runId: string): Promise<IpcResult<{ path: string } | null>>;
+  /** Git sharing for the open project folder. */
+  gitStatus(): Promise<IpcResult<GitStatusView>>;
+  gitInit(): Promise<IpcResult<GitInitResult>>;
+  gitCommit(message: string): Promise<IpcResult<GitCommitResult>>;
+  gitLog(limit?: number): Promise<IpcResult<GitLogEntry[]>>;
+  gitPull(): Promise<IpcResult<GitSyncResult>>;
+  gitPush(): Promise<IpcResult<GitSyncResult>>;
+  gitAddRemote(url: string): Promise<IpcResult<GitStatusView>>;
 }
 
 const bridge: OrgSaathiBridge = {
@@ -536,6 +583,13 @@ const bridge: OrgSaathiBridge = {
   },
   runnerRunAcrossConnections: (request) => ipcRenderer.invoke('runner:run-across-connections', request) as Promise<IpcResult<MultiOrgRunResult>>,
   runnerExportPdfReport: (runId) => ipcRenderer.invoke('runner:export-pdf-report', runId) as Promise<IpcResult<{ path: string } | null>>,
+  gitStatus: () => ipcRenderer.invoke('git:status') as Promise<IpcResult<GitStatusView>>,
+  gitInit: () => ipcRenderer.invoke('git:init') as Promise<IpcResult<GitInitResult>>,
+  gitCommit: (message) => ipcRenderer.invoke('git:commit', message) as Promise<IpcResult<GitCommitResult>>,
+  gitLog: (limit) => ipcRenderer.invoke('git:log', limit) as Promise<IpcResult<GitLogEntry[]>>,
+  gitPull: () => ipcRenderer.invoke('git:pull') as Promise<IpcResult<GitSyncResult>>,
+  gitPush: () => ipcRenderer.invoke('git:push') as Promise<IpcResult<GitSyncResult>>,
+  gitAddRemote: (url) => ipcRenderer.invoke('git:add-remote', url) as Promise<IpcResult<GitStatusView>>,
 };
 
 contextBridge.exposeInMainWorld('orgsaathi', bridge);

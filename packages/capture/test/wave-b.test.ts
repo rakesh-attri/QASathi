@@ -51,6 +51,62 @@ test("reference field resolves and drafts a lookup step", () => {
   assert.equal(draft.form.fieldDetails.valueType, "reference");
 });
 
+test("real org labels: 'Account Name' lookup on Contact resolves to AccountId, not Account.Name", () => {
+  // Live-org regression (2026-12-19): describe labels Contact.AccountId
+  // as "Account ID" and Account.Name as "Account Name"; Lightning
+  // shows the lookup as "Account Name". This used to resolve ambiguous
+  // (40%, no object/field), so Add & Do added an invalid set-field
+  // step that could neither run nor save.
+  const realMetadata: OrgMetadata = {
+    objects: [
+      {
+        apiName: "Account",
+        label: "Account",
+        fields: [
+          { apiName: "Name", label: "Account Name", type: "string" },
+          { apiName: "ParentId", label: "Parent Account ID", type: "reference", referenceTo: ["Account"] },
+        ],
+      },
+      {
+        apiName: "Contact",
+        label: "Contact",
+        fields: [
+          { apiName: "LastName", label: "Last Name", type: "string" },
+          { apiName: "AccountId", label: "Account ID", type: "reference", referenceTo: ["Account"] },
+          { apiName: "ReportsToId", label: "Reports To ID", type: "reference", referenceTo: ["Contact"] },
+        ],
+      },
+      {
+        apiName: "Opportunity",
+        label: "Opportunity",
+        fields: [
+          { apiName: "AccountId", label: "Account ID", type: "reference", referenceTo: ["Account"] },
+        ],
+      },
+    ],
+  };
+  const s = snap({ label: "Account Name", role: "combobox", placeholder: "Search Accounts...", value: "" });
+  const r = resolveField(s, realMetadata);
+  assert.equal(r.status, "resolved");
+  assert.equal(r.object, "Contact");
+  assert.equal(r.fieldApiName, "AccountId");
+  assert.equal(r.fieldType, "reference");
+  const draft = buildDraftStep(s, r, realMetadata);
+  assert.equal(draft.step.type, "ui.lookup");
+  assert.equal(draft.step.object, "Contact");
+  assert.equal(draft.step.field, "AccountId");
+  assert.equal(draft.form.fieldDetails.valueType, "reference");
+  // A plain text capture of Account.Name on the Account page still
+  // resolves to the name field, not a lookup.
+  const nameSnap = snap({
+    label: "Account Name",
+    pageContext: { objectApiName: "Account", screen: "New" },
+  });
+  const nameResolution = resolveField(nameSnap, realMetadata);
+  assert.equal(nameResolution.object, "Account");
+  assert.equal(nameResolution.fieldApiName, "Name");
+});
+
 test("date, multi-picklist, and boolean fields draft their own step kinds", () => {
   const date = snap({ label: "Birthdate", inputType: "date", value: "2027-01-31" });
   assert.equal(buildDraftStep(date, resolveField(date, metadata), metadata).step.type, "ui.datePicker");

@@ -398,6 +398,53 @@ interface OrgSaathiBridge {
   }): Promise<IpcResult<MultiOrgRunResult>>;
   /** Export a run report as PDF (save dialog in main). Null means cancelled. */
   runnerExportPdfReport(runId: string): Promise<IpcResult<{ path: string } | null>>;
+  /** Git sharing for the open project folder. */
+  gitStatus(): Promise<IpcResult<GitStatusView>>;
+  gitInit(): Promise<IpcResult<GitInitResult>>;
+  gitCommit(message: string): Promise<IpcResult<GitCommitResult>>;
+  gitLog(limit?: number): Promise<IpcResult<GitLogEntry[]>>;
+  gitPull(): Promise<IpcResult<GitSyncResult>>;
+  gitPush(): Promise<IpcResult<GitSyncResult>>;
+  gitAddRemote(url: string): Promise<IpcResult<GitStatusView>>;
+}
+
+interface GitStatusView {
+  isRepo: boolean;
+  dir: string;
+  branch?: string;
+  head?: string;
+  clean: boolean;
+  changedFiles: Array<{ path: string; status: string }>;
+  ahead?: number;
+  behind?: number;
+  /** Origin remote URL, credentials redacted. */
+  remoteUrl?: string;
+}
+
+interface GitInitResult {
+  status: GitStatusView;
+  created: boolean;
+  gitignoreWritten: boolean;
+}
+
+interface GitCommitResult {
+  commit: string;
+  summary: string;
+  committedFiles: string[];
+  status: GitStatusView;
+}
+
+interface GitSyncResult {
+  summary: string;
+  updated?: boolean;
+  status: GitStatusView;
+}
+
+interface GitLogEntry {
+  hash: string;
+  subject: string;
+  author: string;
+  date: string;
 }
 
 interface Window {

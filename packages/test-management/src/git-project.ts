@@ -101,7 +101,12 @@ export async function gitProjectStatus(
   const status = await git(runner, dir, ['status', '--porcelain=v1', '--branch'], 'Could not read git status.');
   const lines = status.stdout.split('\n').filter(Boolean);
   const header = lines.find((l) => l.startsWith('## ')) ?? '';
-  const branchMatch = /^## ([^.\s]+)(?:\.\.\.(\S+))?(?: \[(?:ahead (\d+))?(?:, )?(?:behind (\d+))?\])?/.exec(header);
+  // Before the first commit git reports "## No commits yet on main";
+  // the branch is the last word, not the first.
+  const unbornMatch = /^## No commits yet on (\S+)$/.exec(header);
+  const branchMatch = unbornMatch
+    ? [header, unbornMatch[1], undefined, undefined, undefined]
+    : /^## (\S+?)(?:\.\.\.(\S+))?(?: \[(?:ahead (\d+))?(?:, )?(?:behind (\d+))?\])?$/.exec(header);
   const changedFiles = lines
     .filter((l) => !l.startsWith('## '))
     .map((l) => ({ status: l.slice(0, 2).trim() || 'modified', path: l.slice(3).trim() }));
@@ -139,6 +144,8 @@ const DEFAULT_GITIGNORE = [
   '*.key',
   '*.pem',
   'orgsaathi-screenshots/',
+  '.orgsaathi/runs/',
+  '.orgsaathi/metadata-cache/',
   'screenshots/',
   'videos/',
   'release/',
@@ -295,6 +302,49 @@ export async function pullGitProject(
     summary,
     status: await gitProjectStatus(dir, runner),
   };
+}
+
+export interface GitLogEntry {
+  /** Short commit hash. */
+  hash: string;
+  subject: string;
+  author: string;
+  /** ISO author date. */
+  date: string;
+}
+
+/**
+ * Recent commits on the current branch, newest first. An unborn
+ * branch (repository with no commits yet) returns an empty list —
+ * that is a normal fresh-project state, not an error.
+ */
+export async function gitProjectLog(
+  dir: string,
+  options: { limit?: number; runner?: GitRunner } = {},
+): Promise<GitLogEntry[]> {
+  const runner = options.runner ?? defaultGitRunner;
+  const status = await gitProjectStatus(dir, runner);
+  if (!status.isRepo) {
+    throw new GitProjectError(
+      `${dir} is not a git repository yet. Initialise sharing first, then commit.`,
+    );
+  }
+  if (!status.head) return [];
+  const limit = Math.min(50, Math.max(1, Math.floor(options.limit ?? 10)));
+  const sep = '\x1f';
+  const result = await git(
+    runner,
+    dir,
+    ['log', `-n${limit}`, `--pretty=format:%h${sep}%s${sep}%an${sep}%aI`],
+    'Could not read the commit history.',
+  );
+  return result.stdout
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [hash = '', subject = '', author = '', date = ''] = line.split(sep);
+      return { hash, subject, author, date };
+    });
 }
 
 /** Push the current branch to the remote (sets upstream on first push). */

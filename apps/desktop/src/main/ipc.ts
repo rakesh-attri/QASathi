@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import type { TestCase } from '@orgsaathi/core';
 import { ProjectService } from './services/project-service';
 import { registerTestManagementIpc } from './test-management-ipc';
+import { registerGitIpc } from './git-ipc';
 import { registerRunnerIpc } from './runner-ipc';
 import { registerStudioIpc } from './studio-ipc';
 import { demoMetadataObjects } from './services/demo-metadata';
@@ -22,6 +23,7 @@ import { DataFactoryService } from './services/data-factory-service';
 import { JiraConfigService } from './services/jira-config-service';
 import type { AdminGuardsState, JiraStoredConfig } from './services/studio-service';
 import { enforceRunGuards, registerWave2aIpc } from './wave2a-ipc';
+import { persistSeedRefreshToken } from './services/seed-token';
 
 export type IpcResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -95,10 +97,7 @@ export function registerServiceIpc(deps?: { startCapture?: (url: string) => Prom
       const personas = studioRef?.personas();
       const active = personas?.list().find((p) => p.active);
       if (personas && active) personas.upsert(active.name, connection);
-      const seedFile = process.env.ORGSAATHI_SEED_REFRESH_TOKEN_FILE;
-      if (seedFile) {
-        try { fs.writeFileSync(seedFile, connection.refreshToken, { mode: 0o600 }); } catch { /* best effort */ }
-      }
+      persistSeedRefreshToken(connection);
     },
   });
   const project = new ProjectService({
@@ -396,9 +395,12 @@ export function registerServiceIpc(deps?: { startCapture?: (url: string) => Prom
       const personas = studio.personas();
       if (!personas) return null;
       const connection = personas.connectionFor(target.personaId);
-      return salesforce.sessionForConnection(connection, (rotated) =>
-        personas.updateConnection(target.personaId as string, rotated),
-      );
+      return salesforce.sessionForConnection(connection, (rotated) => {
+        personas.updateConnection(target.personaId as string, rotated);
+        // Rotation on the per-persona Runner path must also reach
+        // the seed file, or the next seeded launch is dead.
+        persistSeedRefreshToken(rotated);
+      });
     },
   });
   registerWave2aIpc({
@@ -412,4 +414,5 @@ export function registerServiceIpc(deps?: { startCapture?: (url: string) => Prom
     personaTarget,
     confirmProduction,
   });
+  registerGitIpc({ projectRoot: () => studio.projectRoot() });
 }

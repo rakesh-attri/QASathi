@@ -67,6 +67,7 @@ interface RunnerDataFactory {
   ): Array<Record<string, string>>;
   isDataFactoryObject(value: string): boolean;
   tagMarker(tag: string): string;
+  tagMarkerField(object: string): string;
   cleanupTestData(
     api: DataFactoryApi,
     spec: { tag: string; objects?: string[] },
@@ -222,6 +223,21 @@ export class DataFactoryService {
       if (typeof record.Description === 'string' && !record.Description.includes(marker)) {
         record.Description = `${record.Description} ${marker}`.trim();
       }
+      // Same for the filterable marker field cleanup actually queries
+      // (Description cannot be filtered in SOQL). A long user value is
+      // trimmed to keep the marker.
+      if (runner.isDataFactoryObject(request.object)) {
+        const markerField = runner.tagMarkerField(request.object);
+        const current = record[markerField];
+        if (typeof current !== 'string' || !current.includes(marker)) {
+          const base = typeof current === 'string' ? current.trim() : '';
+          const limit = markerField === 'Title' ? 128 : 255;
+          const room = Math.max(0, limit - marker.length - 1);
+          record[markerField] = base
+            ? `${base.slice(0, room).trim()} ${marker}`.trim()
+            : marker;
+        }
+      }
       return record;
     });
 
@@ -316,10 +332,19 @@ export class DataFactoryService {
 
     // Org-side sweep for supported objects: catches records created
     // outside this project (CLI, another machine) with the same tag.
-    const sweep = await runner.cleanupTestData(connection.api, { tag });
-    for (const id of sweep.deletedIds) deletedIds.add(id);
-    for (const failure of sweep.failures) {
-      if (!deletedIds.has(failure.id)) failed.push(`${failure.id}: ${failure.message}`);
+    try {
+      const sweep = await runner.cleanupTestData(connection.api, { tag });
+      for (const id of sweep.deletedIds) deletedIds.add(id);
+      for (const failure of sweep.failures) {
+        if (!deletedIds.has(failure.id)) failed.push(`${failure.id}: ${failure.message}`);
+      }
+    } catch (error) {
+      // Registry records above are already deleted; a sweep failure
+      // is reported, not fatal to the whole cleanup.
+      failed.push(
+        'Org-side tag sweep failed: ' +
+          (error instanceof Error ? error.message : String(error)),
+      );
     }
 
     this.#writeRegistry(registry.filter((record) => !deletedIds.has(record.id)));

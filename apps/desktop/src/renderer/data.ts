@@ -324,6 +324,10 @@ export function toOrgMetadata(objects: MetadataObjectPayload[]): OrgMetadata {
         label: field.label,
         type: field.type,
         picklistValues: field.picklistValues,
+        // Lookup resolution needs the reference targets (the
+        // "Account Name" relationship label on Contact only maps to
+        // AccountId through referenceTo: [Account]).
+        referenceTo: field.referenceTo,
         required: field.required,
         updateable: field.updateable,
       })),

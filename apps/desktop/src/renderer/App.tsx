@@ -43,6 +43,7 @@ import StepEditor from './StepEditor';
 import { TestSettingsPanel, VariablesPanel, type TestExtras } from './AuthoringPanels';
 import './authoring.css';
 import TestManagementView from './TestManagementView';
+import GitView from './GitView';
 import ExecutionsView, { type LiveRun, type PausedRun } from './ExecutionsView';
 import RunModePanel, { type RunMode } from './RunModePanel';
 import AiAssistantPanel from './AiAssistantPanel';
@@ -92,6 +93,7 @@ const railItems = [
   { id: 'plans', label: 'Plans', icon: I.plans },
   { id: 'executions', label: 'Executions', icon: I.play },
   { id: 'explorer', label: 'Explorer', icon: I.explorer },
+  { id: 'git', label: 'Git', icon: I.branch },
   { id: 'settings', label: 'Settings', icon: I.gear },
 ];
 
@@ -1217,6 +1219,11 @@ function ProjectsHome({ workspace, notice, onCreate, onOpen, onRemoveRecent }: {
           <button className="btn ghost welcome-cta" onClick={() => onOpen()}>
             <Icon d={I.files} size={15} /> Open existing project…
           </button>
+          <p className="hint">
+            Joining a shared project? Clone it first with{' '}
+            <code>git clone &lt;repository-url&gt;</code>, then open the cloned folder with
+            Open existing project.
+          </p>
         </section>
         <section className="editor-card welcome-card">
           <h2>Recent projects</h2>
@@ -1381,6 +1388,7 @@ export default function App() {
   const [selectedTreePath, setSelectedTreePath] = useState('');
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [workspaceNotice, setWorkspaceNotice] = useState('');
+  const [gitStatus, setGitStatus] = useState<GitStatusView | null>(null);
   const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
   const openNameDialog = (dialog: NameDialogState) =>
     setNameDialog({ ...dialog, id: Date.now() + Math.random() });
@@ -1478,6 +1486,16 @@ export default function App() {
       setMetadataStatus(metadataResult.value.status);
     }
     if (historyResult.ok) setRunHistory(historyResult.value);
+    const gitResult = await window.orgsaathi.gitStatus();
+    setGitStatus(gitResult.ok ? gitResult.value : null);
+  };
+
+  const refreshRunHistory = async (): Promise<string | null> => {
+    if (!window.orgsaathi) return 'Runner history is unavailable in this build.';
+    const result = await window.orgsaathi.runnerHistory();
+    if (!result.ok) return result.error;
+    setRunHistory(result.value);
+    return null;
   };
 
   const applyWorkspace = (result: IpcResult<WorkspaceState>) => {
@@ -1510,6 +1528,7 @@ export default function App() {
       setMetadata([]);
       setMetadataStatus(null);
       setRunHistory([]);
+      setGitStatus(null);
     }
   };
 
@@ -1885,7 +1904,7 @@ export default function App() {
   const addCaptureDraft = (
     value: string,
     interaction: CaptureInteraction,
-  ): { step: UiStep; screenCore: CoreStep } | null => {
+  ): { step: UiStep; screenCore: CoreStep; saved: Promise<boolean> } | null => {
     ensureTest();
     if (!captureDraft) return null;
     const step = draftToUiStep(captureDraft, value, false, interaction);
@@ -1901,27 +1920,66 @@ export default function App() {
       object,
       screen,
     }) as CoreStep;
-    setSteps((cur) => {
-      // Captured field steps need their screen context so the runner
-      // navigates to the form first. Create the parent screen step
-      // from the capture's page structure when none exists yet, and
-      // nest later captures under it.
-      const screenStep = cur.find((s) => s.core.type === 'ui.screen');
-      if (screenStep) {
-        return cur.map((s) =>
-          s.id === screenStep.id
+    // Captured field steps need their screen context so the runner
+    // navigates to the form first. Create the parent screen step
+    // from the capture's page structure when none exists yet, and
+    // nest later captures under it.
+    const nextSteps: UiStep[] = existingScreen
+      ? steps.map((s) =>
+          s.id === existingScreen.id
             ? { ...s, children: [...(s.children ?? []), step] }
             : s,
-        );
-      }
-      const parent: UiStep = {
-        id: screenCore.id ?? `screen-${Date.now()}`,
-        core: screenCore,
-        status: 'pending',
-        children: [step],
-      };
-      return [...cur, parent];
-    });
+        )
+      : [
+          ...steps,
+          {
+            id: screenCore.id ?? `screen-${Date.now()}`,
+            core: screenCore,
+            status: 'pending' as const,
+            children: [step],
+          },
+        ];
+    setSteps(nextSteps);
+    // Persist immediately when the test already has a file: a
+    // captured step must land in the saved test even if the
+    // single-step run then fails or times out (previously the step
+    // only existed in memory and a hung run + manual save could
+    // leave the file with just the connect step).
+    const saved: Promise<boolean> =
+      window.orgsaathi && currentTest && currentPath
+        ? window.orgsaathi
+            .projectSave(
+              {
+                ...currentTest,
+                steps: nextSteps.map(
+                  (entry) =>
+                    ({
+                      ...entry.core,
+                      ...(entry.children
+                        ? {
+                            children: entry.children.map((child) => ({
+                              ...child.core,
+                              ...(child.children
+                                ? { children: child.children.map((c) => c.core) }
+                                : {}),
+                            })),
+                          }
+                        : {}),
+                    }) as CoreStep,
+                ),
+              },
+              currentPath,
+            )
+            .then((result) => {
+              if (!result.ok) {
+                setProjectErrors(result.error.split('\n'));
+                return false;
+              }
+              setProjectErrors([]);
+              return true;
+            })
+            .catch(() => false)
+        : Promise.resolve(false);
     setSelectedId(step.id);
     setCaptureDraft(undefined);
     setCaptureSnapshot(undefined);
@@ -1933,7 +1991,7 @@ export default function App() {
           ? `Lookup step added: search "${value}" and select the matching record. Right-click the next field to keep recording.`
           : 'Step added. Right-click the next field in your org to keep recording, or close the Step Builder.',
     );
-    return { step, screenCore };
+    return { step, screenCore, saved };
   };
 
   /**
@@ -1947,11 +2005,28 @@ export default function App() {
     screenCore?: CoreStep,
   ): Promise<{ ok: boolean; message: string }> => {
     const wording = stepWording(step.core);
+    // Fail fast on an unidentified capture instead of sending an
+    // invalid step to the Runner: the step stays in the checklist
+    // (and in the saved file) for repair, with a clear notice.
+    const core = step.core as unknown as Record<string, unknown>;
+    const needsField = [
+      'ui.setField', 'ui.lookup', 'ui.select', 'ui.readAssert',
+      'ui.datePicker', 'ui.multiSelect', 'ui.clearField', 'ui.typeText',
+    ].includes(String(core.type));
+    if (needsField && (!core.object || !core.field) && !core.pageObject) {
+      return {
+        ok: false,
+        message:
+          `Add & Do failed: the captured field was not identified ` +
+          `(object/field unresolved), so "${wording}" was added but not run. ` +
+          'Refresh metadata, set Object and Field in Step Settings, then use Run step.',
+      };
+    }
     if (!window.orgsaathi) {
       return {
         ok: false,
         message:
-          `Step added but not run: running needs the desktop app and a ` +
+          `Add & Do failed: step added but not run — running needs the desktop app and a ` +
           `connected org; this browser preview cannot run "${wording}".`,
       };
     }
@@ -1960,7 +2035,7 @@ export default function App() {
       return {
         ok: false,
         message:
-          `Step added but not run: no Salesforce org is connected. ` +
+          `Add & Do failed: step added but not run — no Salesforce org is connected. ` +
           `Open Connections and sign in, then use Run step on "${wording}".`,
       };
     }
@@ -1969,28 +2044,72 @@ export default function App() {
         ...entry.core,
         ...(entry.children ? { children: entry.children.map(rebuild) } : {}),
       }) as CoreStep;
+    // Include the test's connect step (or one for its connection):
+    // the Runner window starts with no Salesforce session, so a
+    // screen step alone navigates to a login page and times out
+    // waiting for the field (live proof 2026-12-19).
+    const connectStep = steps.find((s) => s.core.type === 'salesforce.connect');
+    const connectCore: CoreStep | null = connectStep
+      ? rebuild(connectStep)
+      : currentTest?.connection
+        ? ({
+            id: 'connect-single-step',
+            type: 'salesforce.connect',
+            connection: currentTest.connection,
+          } as CoreStep)
+        : null;
     const singleStepCase: TestCase = {
       formatVersion: 1,
       name: `${currentTest?.name ?? 'Untitled test'} — single step`,
       ...(currentTest?.connection ? { connection: currentTest.connection } : {}),
       ...(currentTest?.variables ? { variables: currentTest.variables } : {}),
-      steps: screenCore
-        ? [{ ...screenCore, children: [rebuild(step)] } as CoreStep]
-        : [rebuild(step)],
+      steps: [
+        ...(connectCore ? [connectCore] : []),
+        ...(screenCore
+          ? [{ ...screenCore, children: [rebuild(step)] } as CoreStep]
+          : [rebuild(step)]),
+      ],
     };
     setRunningSingleStep(true);
     try {
-      const result = await window.orgsaathi.runnerStart({
-        testCase: singleStepCase,
-        pauseOnError: false,
-        variables: activeProfile?.variables ?? {},
-        recordVideo: false,
-        screenshotOnFailure: settings.runner.screenshotOnFailure,
-        screenshotEveryStep: false,
-        retryCount: 0,
+      // Hard timeout: a single step must never spin forever (for
+      // example behind an unanswered production-guard dialog or a
+      // stuck page load). On timeout, request abort and report a
+      // meaningful failure; the step itself stays in the test.
+      const SINGLE_STEP_TIMEOUT_MS = 120_000;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), SINGLE_STEP_TIMEOUT_MS);
       });
+      const result = await Promise.race([
+        window.orgsaathi.runnerStart({
+          testCase: singleStepCase,
+          pauseOnError: false,
+          variables: activeProfile?.variables ?? {},
+          recordVideo: false,
+          screenshotOnFailure: settings.runner.screenshotOnFailure,
+          screenshotEveryStep: false,
+          retryCount: 0,
+        }),
+        timedOut,
+      ]);
+      if (timer) clearTimeout(timer);
+      if (result === 'timeout') {
+        void window.orgsaathi.runnerAbort().catch(() => undefined);
+        return {
+          ok: false,
+          message:
+            `Add & Do failed: "${wording}" timed out after ` +
+            `${SINGLE_STEP_TIMEOUT_MS / 1000} seconds and was aborted. ` +
+            'The step stays in the test; check for an unanswered confirmation ' +
+            'dialog or a page that did not finish loading, then use Run step.',
+        };
+      }
       if (!result.ok) {
-        return { ok: false, message: `Step added, but the run failed to start: ${result.error}` };
+        return {
+          ok: false,
+          message: `Add & Do failed: step added, but the run failed to start — ${result.error}`,
+        };
       }
       const stepResult =
         result.value.results.find((entry) => entry.stepId === step.id) ??
@@ -2025,12 +2144,23 @@ export default function App() {
     if (!added) {
       return {
         ok: false,
-        message: 'Capture a field first: right-click a field in your org, then Add & Do.',
+        message: 'Add & Do failed: capture a field first — right-click a field in your org, then Add & Do.',
       };
     }
-    const result = await runSingleStep(added.step, added.screenCore);
-    setProjectNotice(result.message);
-    return result;
+    // The step is in the saved test before it runs, so a failed or
+    // timed-out run can never lose the capture.
+    await added.saved;
+    try {
+      const result = await runSingleStep(added.step, added.screenCore);
+      setProjectNotice(result.message);
+      return result;
+    } catch (error) {
+      const message =
+        `Add & Do failed: step added, but running it errored — ` +
+        (error instanceof Error ? error.message : String(error));
+      setProjectNotice(message);
+      return { ok: false, message };
+    }
   };
 
   /** Run step toolbar action for the selected checklist step. */
@@ -2831,7 +2961,12 @@ export default function App() {
             onRunMany={(nodes) => void runManyTests(nodes)}
           />
         ) : rail === 'plans' ? (
-          <TestManagementView demo={query.get('demoTm') === '1'} />
+          <TestManagementView
+            demo={query.get('demoTm') === '1'}
+            history={runHistory}
+            onOpenExecutions={() => setRail('executions')}
+            onRefreshHistory={refreshRunHistory}
+          />
         ) : rail === 'executions' ? (
           <ExecutionsView
             history={runHistory}
@@ -2845,6 +2980,12 @@ export default function App() {
             onAbort={(runId) => void abortRun(runId)}
             onExport={(runId) => void exportReport(runId)}
             onExportPdf={(runId) => void exportPdfReport(runId)}
+          />
+        ) : rail === 'git' ? (
+          <GitView
+            projectOpen={projectOpen}
+            projectName={projectDisplayName}
+            onStatusChange={setGitStatus}
           />
         ) : rail === 'settings' ? (
           <SettingsView
@@ -3061,7 +3202,7 @@ export default function App() {
           )}
 
           <section className="modules-strip">
-            {['Runner', 'Test Management', 'Cloud Runner', 'AI Authoring', 'AI Agent Testing', 'Org Explorer'].map((m) => (
+            {['Runner', 'Test Management', 'AI Authoring', 'AI Agent Testing', 'Org Explorer'].map((m) => (
               <span key={m} className="module-chip">{m}</span>
             ))}
           </section>
@@ -3073,7 +3214,7 @@ export default function App() {
 
         <aside
           className="checklist"
-          style={rail === 'plans' || rail === 'executions' || rail === 'settings' || rail === 'files' || rail === 'explorer' ? { display: 'none' } : undefined}
+          style={rail === 'plans' || rail === 'executions' || rail === 'settings' || rail === 'files' || rail === 'explorer' || rail === 'git' ? { display: 'none' } : undefined}
           onDragOver={(e) => {
             if (
               e.dataTransfer.types.includes('text/orgsaathi-object') ||
@@ -3269,7 +3410,25 @@ export default function App() {
 
       <footer className="statusbar">
         <span className="status-item"><span className={`dot ${projectOpen && orgConnected ? '' : 'dot-off'}`} /> {!projectOpen ? 'No project open' : orgConnected && activeProfile ? `${activeProfile.name} · ${activeProfile.connection}` : orgConnected ? 'Org connected' : 'No connection yet'}</span>
-        <span className="status-item"><Icon d={I.branch} size={13} /> main</span>
+        <button
+          className="status-item status-git"
+          disabled={!projectOpen}
+          title={
+            !projectOpen
+              ? 'Open or create a project first. Git sharing works on the open project folder.'
+              : gitStatus?.isRepo
+                ? `Git branch ${gitStatus.branch ?? 'detached HEAD'}${gitStatus.clean ? ', clean' : `, ${gitStatus.changedFiles.length} changed file(s)`}. Open Git sharing.`
+                : 'This project is not a git repository yet. Open Git sharing to initialise it.'
+          }
+          onClick={() => setRail('git')}
+        >
+          <Icon d={I.branch} size={13} />{' '}
+          {!projectOpen
+            ? 'Git: no project'
+            : gitStatus?.isRepo
+              ? `${gitStatus.branch ?? 'detached'}${gitStatus.clean ? '' : ` · ${gitStatus.changedFiles.length} changed`}`
+              : 'Git: not a repository'}
+        </button>
         <span className="status-item">
           {projectErrors.length === 0 ? '0 problems' : `${projectErrors.length} problems`}
         </span>
@@ -3282,7 +3441,6 @@ export default function App() {
               : 'Metadata: not fetched'}
         </span>
         <span className="status-spacer" />
-        <span className="status-item"><Icon d={I.cloud} size={14} /> Cloud Runner: not connected</span>
         <span className="status-item ai"><Icon d={I.sparkle} size={13} /> AI Assistant</span>
       </footer>
 

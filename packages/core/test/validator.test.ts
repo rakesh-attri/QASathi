@@ -156,4 +156,27 @@ describe('salesforce.convertLead validation', () => {
     assert.ok(result.errors.some((e) => e.startsWith('steps[0].leadId:')));
     assert.ok(result.errors.some((e) => e.startsWith('steps[0].createOpportunity:')));
   });
+
+  test('page-object steps do not also require object/field; record screens do not require screen', () => {
+    // Live proof 2026-12-19: both shapes were rejected before running.
+    const result = validateTestCase({
+      formatVersion: 1,
+      name: 'Page object and record screen',
+      steps: [
+        { type: 'salesforce.connect', connection: 'DemoEnv' },
+        {
+          type: 'ui.screen', object: 'Contact', screen: 'New',
+          children: [
+            { type: 'ui.lookup', pageObject: 'Contact New', pageObjectField: 'Account Name', value: 'Acme' },
+            { type: 'ui.setField', pageObject: 'Contact New', pageObjectField: 'Last Name', value: 'Sharma' },
+          ],
+        },
+        {
+          type: 'ui.screen', object: 'Account', recordId: '001000000000001',
+          children: [{ type: 'ui.assertText', text: 'Acme' }],
+        },
+      ],
+    });
+    assert.equal(result.valid, true, result.errors.join('\n'));
+  });
 });

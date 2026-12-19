@@ -206,8 +206,15 @@ export class SalesforceService {
     frontDoorUrl: string;
   } | null> {
     if (!this.#connection) return null;
-    const client = await this.#restClient();
-    void client;
+    // Always mint a fresh access token for a run. The cached token
+    // can be expired or invalidated by refresh-token rotation, and
+    // a front-door URL built from it lands on the login page — the
+    // connect step then waits out its full timeout with a misleading
+    // "session not ready" error (live proof 2026-12-19: first run
+    // connected, every later run timed out). A dead refresh token
+    // now fails here immediately with the OAuth error instead.
+    this.#accessToken = null;
+    await this.#restClient();
     if (!this.#accessToken) return null;
     return {
       instanceUrl: this.#connection.instanceUrl,

@@ -506,10 +506,10 @@ async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, str
       return applyOutput(record, s.output, ctx, "API create");
     }
     case "api.update":
-      await ctx.drivers.api.update(s.object, s.id ?? s.recordId, s.fields ?? {});
+      await ctx.drivers.api.update(s.object, s.recordId ?? s.id, s.fields ?? {});
       return undefined;
     case "api.delete":
-      await ctx.drivers.api.delete(s.object, s.id ?? s.recordId);
+      await ctx.drivers.api.delete(s.object, s.recordId ?? s.id);
       return undefined;
     case "api.soql": {
       const records = await ctx.drivers.api.soql(s.query);

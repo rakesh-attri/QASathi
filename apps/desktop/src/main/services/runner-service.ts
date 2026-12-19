@@ -1063,10 +1063,19 @@ export class RunnerService {
         `Connection name "${duplicate}" is used twice. Give each org a unique name so its results stay separated.`,
       );
     }
-    // Resolve every session up front: a target with no sign-in fails
-    // the request before any org is touched.
-    const sessions: RunnerSession[] = [];
-    for (const target of request.targets) {
+    // Sessions are resolved lazily per target, just before its run:
+    // minting every access token up front lets refresh-token
+    // rotation invalidate the earlier targets' front-door sessions
+    // (live proof 2026-12-19: first org hit the login page, second
+    // passed). A target with no sign-in fails its own run with a
+    // clear error.
+    const sessions: Array<RunnerSession | undefined> = request.targets.map(
+      () => undefined,
+    );
+    const resolveSession = async (
+      target: MultiOrgTargetRequest,
+      index: number,
+    ): Promise<RunnerSession> => {
       const targetSession = this.#deps.sessionForTarget
         ? await this.#deps.sessionForTarget(target)
         : await this.#deps.session();
@@ -1076,8 +1085,10 @@ export class RunnerService {
             'cannot include it. Connect that persona once, or remove it from the selection.',
         );
       }
-      sessions.push({ ...targetSession, connectionName: target.name });
-    }
+      const session = { ...targetSession, connectionName: target.name };
+      sessions[index] = session;
+      return session;
+    };
     const pageObjects = await loadPageObjects(this.#deps.projectRoot?.());
     const runId = `multi-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.#activeRunIds.add(runId);
@@ -1087,11 +1098,12 @@ export class RunnerService {
         name: target.name,
         initialVariables: { ...(target.variables ?? {}) },
         drivers: async (): Promise<RunnerDrivers> => {
+          const session = await resolveSession(target, index);
           const dir = path.join(this.#runsDir(), runId, slugForPath(target.name));
           fs.mkdirSync(dir, { recursive: true });
           const drivers = this.#deps.createDrivers
-            ? await this.#deps.createDrivers(sessions[index], dir, dir)
-            : await this.#defaultDrivers(sessions[index], dir, false);
+            ? await this.#deps.createDrivers(session, dir, dir)
+            : await this.#defaultDrivers(session, dir, false);
           if (request.screenshotOnFailure === false && !request.screenshotEveryStep) {
             delete drivers.ui.screenshot;
           }
@@ -1145,7 +1157,9 @@ export class RunnerService {
           durationMs: entry.report.durationMs,
           summary: entry.report.summary,
           results: entry.report.results,
-          instanceUrl: sessions[index]?.instanceUrl,
+          ...(sessions[index]?.instanceUrl
+            ? { instanceUrl: sessions[index].instanceUrl }
+            : {}),
           connection: entry.connection,
           mode: 'run',
           videoWarning:
@@ -1272,7 +1286,7 @@ export class RunnerService {
     // Packaging note: because the desktop Runner drives Electron's own
     // Chromium, no Playwright Chromium extraResources bundle is needed
     // (or shipped) for the desktop app; the playwright-driver package
-    // serves the CLI and Cloud Runner, not the desktop Runner.
+    // serves the CLI, not the desktop Runner.
     const ui = new ElectronUiDriver({
       baseUrl: session.instanceUrl,
       frontDoorUrl: session.frontDoorUrl,

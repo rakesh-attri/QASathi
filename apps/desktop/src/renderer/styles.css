@@ -220,6 +220,9 @@ input, select { font: inherit; }
 }
 .status-item { display: inline-flex; align-items: center; gap: 6px; }
 .status-item.ai { color: #f5c97b; }
+.status-git { color: inherit; font: inherit; }
+.status-git:disabled { opacity: 0.65; cursor: default; }
+.status-git:hover:not(:disabled) { text-decoration: underline; }
 .status-spacer { flex: 1; }
 
 /* ---------- Step Builder panel ---------- */

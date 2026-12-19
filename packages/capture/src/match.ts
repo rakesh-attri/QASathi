@@ -327,6 +327,49 @@ export function resolveField(
   // object-api-name of the enclosing record form).
   const contextName = contextObjectName;
   if (contextName) {
+    // Lightning lookup labels use the relationship name, not the
+    // describe label: on Contact the AccountId field (describe label
+    // "Account ID") is shown as "Account Name", which otherwise
+    // matches Account.Name globally and resolves ambiguous with no
+    // object/field. A search/combobox control labelled "<X> Name"
+    // (or "<X>") on this object, where exactly one reference field
+    // points at X (by referenceTo, API-name stem, or label stem),
+    // is that lookup field.
+    const looksLikeLookup =
+      role === "combobox" ||
+      (snapshot.placeholder ?? "").toLowerCase().startsWith("search") ||
+      describeLwcComponent(snapshot).kind === "combobox";
+    const labelStem = normalizeLabel(label).replace(/\s+(name|id)$/, "");
+    if (looksLikeLookup && labelStem && labelStem !== normalizeLabel(label)) {
+      const stemOf = (raw: string) =>
+        normalizeLabel(raw.replace(/__c$/i, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2"))
+          .replace(/\s+(name|id)$/, "");
+      const lookupHits: Hit[] = [];
+      for (const object of metadata.objects) {
+        if (object.apiName.toLowerCase() !== contextName.toLowerCase()) continue;
+        for (const field of object.fields) {
+          if (field.type.toLowerCase() !== "reference") continue;
+          const stems = new Set([
+            stemOf(field.apiName.replace(/Id$/, "")),
+            stemOf(field.label),
+            ...(field.referenceTo ?? []).map((target) => stemOf(target)),
+          ]);
+          if (stems.has(labelStem)) {
+            lookupHits.push({ object, field, matchedBy: "label" });
+          }
+        }
+      }
+      if (lookupHits.length === 1) {
+        return resolved(
+          lookupHits[0],
+          0.97,
+          "metadata-context",
+          `Lookup label "${label}" on ${contextName} is the relationship label for ` +
+            `${lookupHits[0].object.apiName}.${lookupHits[0].field.apiName} ` +
+            `(describe label "${lookupHits[0].field.label}").`,
+        );
+      }
+    }
     const contextObjects = metadata.objects.filter(
       (o) => o.apiName.toLowerCase() === contextName.toLowerCase(),
     );

@@ -3,9 +3,12 @@
  * seeded RNG (same seed, same data, on every machine), create them in
  * bulk batches, and clean them up again by tag.
  *
- * Every generated record carries the tag in its Description as
- * `[orgsaathi:<tag>]`, so cleanup can find exactly the records a run
- * created — never anything else in the org.
+ * Every generated record carries the tag as `[orgsaathi:<tag>]` in its
+ * Description and in a filterable text field (see TAG_MARKER_FIELDS),
+ * so cleanup can find exactly the records a run created — never
+ * anything else in the org. Description alone cannot be used for
+ * cleanup: it is a long-text field on Case/Contact/Lead/Account and
+ * SOQL refuses to filter on it (live proof 2026-12-19).
  *
  * Also home to the SQLite data source: read rows from a local .db /
  * .sqlite file (via node:sqlite where the runtime provides it) in the
@@ -102,6 +105,25 @@ export function isDataFactoryObject(value: string): value is DataFactoryObject {
   return (DATA_FACTORY_OBJECTS as readonly string[]).includes(value);
 }
 
+/**
+ * Filterable text field that also carries the tag marker, per object.
+ * SOQL cannot filter on Description (long text), so cleanup queries
+ * this field instead. Lengths: Title 128, Name 255, Subject 255; the
+ * Account marker rides in Name because Account.Site does not exist
+ * in every org (live proof 2026-12-19: "No such column 'Site'"); the
+ * marker is at most 73 characters (tag capped at 60).
+ */
+export const TAG_MARKER_FIELDS: Record<DataFactoryObject, string> = {
+  Lead: "Title",
+  Account: "Name",
+  Contact: "Title",
+  Case: "Subject",
+};
+
+export function tagMarkerField(object: string): string {
+  return TAG_MARKER_FIELDS[requireObject(object)];
+}
+
 function requireObject(object: string): DataFactoryObject {
   if (!isDataFactoryObject(object)) {
     throw new Error(
@@ -149,7 +171,7 @@ export function generateRecords(
           Company: company,
           Email: email,
           Phone: phone,
-          Title: pick(["Manager", "Director", "Analyst", "Engineer", "Consultant"]),
+          Title: `${pick(["Manager", "Director", "Analyst", "Engineer", "Consultant"])} ${marker}`,
           Industry: pick(INDUSTRIES),
           LeadSource: pick(LEAD_SOURCES),
           Status: "New",
@@ -161,7 +183,7 @@ export function generateRecords(
         break;
       case "Account":
         records.push({
-          Name: `${company} ${i + 1}`,
+          Name: `${company} ${i + 1} ${marker}`,
           Industry: pick(INDUSTRIES),
           Type: pick(["Customer", "Prospect", "Partner"]),
           Phone: phone,
@@ -180,7 +202,7 @@ export function generateRecords(
           LastName: last,
           Email: email,
           Phone: phone,
-          Title: pick(["Manager", "Director", "Analyst", "Engineer", "Consultant"]),
+          Title: `${pick(["Manager", "Director", "Analyst", "Engineer", "Consultant"])} ${marker}`,
           Department: pick(["Sales", "Support", "Finance", "Operations", "Engineering"]),
           MailingCity: city,
           MailingState: state,
@@ -190,7 +212,7 @@ export function generateRecords(
         break;
       case "Case":
         records.push({
-          Subject: `${pick(CASE_SUBJECTS)} (${i + 1})`,
+          Subject: `${pick(CASE_SUBJECTS)} (${i + 1}) ${marker}`,
           Status: "New",
           Origin: pick(["Web", "Phone", "Email"]),
           Priority: pick(["Low", "Medium", "High"]),
@@ -320,7 +342,7 @@ export function cleanupQuery(object: string, tag: string): string {
     .replace(/'/g, "\\'")
     .replace(/%/g, "\\%")
     .replace(/_/g, "\\_");
-  return `SELECT Id FROM ${obj} WHERE Description LIKE '%${marker}%'`;
+  return `SELECT Id FROM ${obj} WHERE ${TAG_MARKER_FIELDS[obj]} LIKE '%${marker}%'`;
 }
 
 export interface CleanupTestDataResult {
@@ -369,9 +391,23 @@ export async function cleanupTestData(
   const batchSize = validateBatchSize(options.batchSize);
   for (const object of requested) {
     const soql = result.queries[object];
-    const rows = api.queryAll
-      ? await api.queryAll(soql)
-      : (await api.query(soql)).records;
+    // One object's query error must not abort cleanup of the others
+    // (live proof 2026-12-19).
+    let rows: Array<Record<string, unknown>>;
+    try {
+      rows = api.queryAll
+        ? await api.queryAll(soql)
+        : (await api.query(soql)).records;
+    } catch (error) {
+      result.found[object] = 0;
+      result.failures.push({
+        id: object,
+        message:
+          `Could not search ${object} for tag "${tag}": ` +
+          (error instanceof Error ? error.message : String(error)),
+      });
+      continue;
+    }
     const ids = rows
       .map((r) => r.Id)
       .filter((id): id is string => typeof id === "string" && id.length > 0);

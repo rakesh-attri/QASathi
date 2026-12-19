@@ -101,3 +101,49 @@
   border-radius: var(--radius-lg); padding: 32px; text-align: center;
 }
 .tm-empty p { color: var(--muted); }
+
+/* Run analytics: trend, flaky, durations, recent runs, coverage. */
+.tm-analytics { margin: 4px 0 18px; }
+.tm-analytics-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+}
+.tm-analytics-head h2 { margin: 0; font-size: 17px; }
+.tm-analytics-head p { margin: 4px 0 0; }
+.tm-analytics-controls { display: flex; gap: 10px; align-items: center; }
+.tm-bucket-toggle {
+  display: flex; border: 1px solid var(--border-input);
+  border-radius: var(--radius-md); overflow: hidden;
+}
+.tm-bucket-toggle button { padding: 7px 12px; font-weight: 600; color: var(--muted); background: var(--card); }
+.tm-bucket-toggle button.active { background: var(--selected); color: var(--primary-dark); }
+.tm-bucket-toggle button:disabled { opacity: 0.55; cursor: default; }
+.tm-analytics-empty { margin-top: 12px; }
+.tm-analytics-empty h3 { margin: 0 0 8px; }
+.tm-analytics-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 14px; margin-top: 12px; align-items: start;
+}
+.tm-analytics-grid .tm-panel h3 { margin: 0 0 10px; font-size: 14px; }
+.tm-trend, .tm-analytics-list { list-style: none; margin: 0; padding: 0; }
+.tm-trend li {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+}
+.tm-trend-date { flex: 0 0 86px; font-weight: 600; }
+.tm-trend-bar {
+  flex: 0 0 110px; height: 8px; border-radius: 999px;
+  background: var(--surface); overflow: hidden;
+}
+.tm-trend-bar span { display: block; height: 100%; background: var(--success); }
+.tm-analytics-list li {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px;
+  padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+}
+.tm-run-status { font-weight: 700; text-transform: capitalize; }
+.tm-run-passed { color: var(--success); }
+.tm-run-failed, .tm-run-aborted { color: var(--danger); }
+.tm-run-blocked, .tm-run-skipped { color: var(--highlight); }
+.tm-run-flaky {
+  padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  background: #fdf3e3; color: var(--highlight);
+}

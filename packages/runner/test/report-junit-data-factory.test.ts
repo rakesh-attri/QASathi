@@ -8,6 +8,7 @@ import {
   cleanupTestData,
   createTestData,
   generateRecords,
+  tagMarkerField,
   readSqliteRows,
   reportToJUnitXml,
   type DataFactoryApi,
@@ -134,7 +135,20 @@ test("cleanupTestData queries by tag, deletes in batches, dry-run only counts", 
   assert.equal(dry.found.Lead, 3);
   assert.equal(dry.deletedIds.length, 0);
   assert.equal(calls.del.length, 0);
-  assert.match(dry.queries.Lead, /Description LIKE '%\[orgsaathi:ci-1\]%'/);
+  // Cleanup must not filter on Description: it is long text and SOQL
+  // refuses it (live proof 2026-12-19). Each object queries its
+  // filterable marker field instead.
+  assert.match(dry.queries.Lead, /Title LIKE '%\[orgsaathi:ci-1\]%'/);
+  assert.doesNotMatch(dry.queries.Lead, /Description/);
+  assert.match(cleanupQuery("Account", "ci-1"), /Name LIKE/);
+  assert.match(cleanupQuery("Contact", "ci-1"), /Title LIKE/);
+  assert.match(cleanupQuery("Case", "ci-1"), /Subject LIKE/);
+  for (const object of ["Lead", "Account", "Contact", "Case"] as const) {
+    const rows = generateRecords(object, 2, { seed: "s", tag: "ci-1" });
+    for (const row of rows) {
+      assert.match(row[tagMarkerField(object)], /\[orgsaathi:ci-1\]/, `${object} marker field carries the tag`);
+    }
+  }
 
   const done = await cleanupTestData(api, { tag: "ci-1", objects: ["Lead", "Account"] });
   assert.deepEqual(done.deletedIds, ["x1", "x2", "x3", "x1", "x2", "x3"]);

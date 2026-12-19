@@ -138,6 +138,9 @@ class El {
     }
     return null;
   }
+  contains(other: El): boolean {
+    return this.all.includes(other);
+  }
   click() {
     this.clicked += 1;
     if (this.type === "checkbox" || this.type === "radio") this.checked = !this.checked;
@@ -252,6 +255,42 @@ test("lookup options and table/related actions", () => {
   );
   assert.equal(missing.ok, false);
   assert.match(missing.error, /Related list "Notes" was not found/);
+});
+
+test("lookup options exclude picklist buttons, inputs, and group headers", () => {
+  // Live Lightning Contact New (2026-12-19): closed picklists are
+  // combobox buttons carrying data-value="--None--", the lookup input
+  // itself carries data-value, and the grouped lookup renders a
+  // "Search Results" header. None of those are results.
+  const picklist = new El("button", "--None--", [], {
+    role: "combobox", "data-value": "--None--", "aria-label": "Salutation",
+  });
+  const lookupInput = new El("input", "", [], {
+    role: "combobox", "data-value": "Wave1A Account", placeholder: "Search Accounts...",
+  });
+  const header = new El("li", "Search Results", [], {
+    role: "presentation", class: "slds-listbox__item",
+  });
+  const headerInner = new El("div", "Search Results", [], {
+    role: "presentation", class: "slds-listbox__option",
+  });
+  const advanced = new El("lightning-base-combobox-item", 'Search Show more results for "Wave1A Account"', [], {
+    role: "option", class: "slds-listbox__option", "data-value": "actionAdvancedSearch",
+  });
+  const resultInner = new El("div", "Wave1A Account 855077", [], { class: "slds-listbox__option" });
+  const result = new El("li", "", [resultInner], { role: "option", class: "slds-listbox__item" });
+  const addNew = new El("lightning-base-combobox-item", "Add New Account", [], {
+    role: "option", class: "slds-listbox__option",
+  });
+  const { ctx } = page([picklist, lookupInput, header, headerInner, advanced, result, addNew]);
+  assert.deepEqual(
+    [...run<string[]>(ctx, "lookupOptionTexts()")],
+    [
+      'Search Show more results for "Wave1A Account"',
+      "Wave1A Account 855077",
+      "Add New Account",
+    ],
+  );
 });
 
 test("checkbox, toggle, radio, multi-select, and date actions", () => {

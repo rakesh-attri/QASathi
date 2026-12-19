@@ -1,0 +1,50 @@
+/* Git sharing view. Uses the design tokens from styles.css. */
+.git-view { flex: 1; overflow-y: auto; padding: 20px 24px 28px; min-width: 0; }
+.git-head { display: flex; align-items: flex-start; gap: 16px; }
+.git-head h1 { margin: 0; font-size: 22px; }
+.git-head p { margin: 4px 0 0; color: var(--muted); max-width: 720px; }
+.git-head .btn { margin-left: auto; white-space: nowrap; }
+.git-error { color: var(--danger); font-weight: 600; white-space: pre-wrap; }
+.git-notice { color: var(--success); font-weight: 600; }
+.git-muted { color: var(--muted); font-size: 12.5px; }
+.git-path { word-break: break-all; }
+
+.git-card {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow);
+  padding: 16px; margin-top: 14px; max-width: 860px;
+}
+.git-card h2 { margin: 0 0 10px; font-size: 15px; }
+.git-empty { border-style: dashed; text-align: center; padding: 32px; }
+.git-empty p { color: var(--muted); }
+
+.git-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 20px; margin: 0; }
+.git-facts dt { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.git-facts dd { margin: 2px 0 0; font-weight: 600; }
+
+.git-changes { list-style: none; margin: 0 0 12px; padding: 0; max-height: 260px; overflow-y: auto; }
+.git-changes li {
+  display: flex; gap: 10px; align-items: baseline;
+  padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+}
+.git-change-status {
+  flex: 0 0 auto; min-width: 34px; text-align: center;
+  padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  background: var(--surface); color: var(--highlight);
+}
+
+.git-commit-row { display: flex; gap: 10px; margin-top: 10px; }
+.git-commit-row input {
+  flex: 1; min-width: 0; padding: 8px 10px;
+  border: 1px solid var(--border-input); border-radius: var(--radius-sm);
+  background: var(--card); color: var(--text);
+}
+.git-commit-row input:disabled { opacity: 0.6; }
+.git-sync-row { display: flex; gap: 10px; margin-top: 14px; }
+
+.git-steps { margin: 0; padding-left: 20px; color: var(--muted); }
+.git-steps li { margin: 6px 0; }
+.git-steps code {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 1px 6px; color: var(--text);
+}

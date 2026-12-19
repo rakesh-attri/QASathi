@@ -442,7 +442,7 @@ test('data generate --dry-run is deterministic and needs no org; cleanup dry-run
 
   const cleanup = await runCliAsync(['data', 'cleanup', '--tag', 'ci-9', '--dry-run'], {});
   assert.equal(cleanup.exitCode, 0);
-  assert.match(cleanup.stdout.join('\n'), /SELECT Id FROM Lead WHERE Description LIKE/);
+  assert.match(cleanup.stdout.join('\n'), /SELECT Id FROM Lead WHERE Title LIKE/);
 
   const cleanupNoCreds = await runCliAsync(['data', 'cleanup', '--tag', 'ci-9'], {});
   assert.equal(cleanupNoCreds.exitCode, 2);
