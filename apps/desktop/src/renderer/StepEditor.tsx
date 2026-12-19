@@ -178,6 +178,21 @@ export default function StepEditor(props: StepEditorProps) {
           ))}
         </select>
       );
+    } else if (param.name === 'operation' && step.core.type === 'data.transform') {
+      control = (
+        <select
+          aria-label="operation"
+          value={value || 'uppercase'}
+          onChange={(e) => setParam('operation', e.target.value)}
+        >
+          {[
+            'uppercase', 'lowercase', 'trim', 'length', 'reverse',
+            'substring', 'replace', 'append', 'prepend',
+          ].map((operation) => (
+            <option key={operation} value={operation}>{operation}</option>
+          ))}
+        </select>
+      );
     } else if (param.name === 'match' && step.core.type === 'ui.lookup') {
       control = (
         <select
@@ -471,7 +486,7 @@ export default function StepEditor(props: StepEditorProps) {
   );
 
   return (
-    <div className="step-editor">
+    <div className="step-editor" data-step-type={step.core.type}>
       {errors._general && (
         <p className="field-error general" role="alert">{errors._general}</p>
       )}
@@ -525,6 +540,8 @@ export default function StepEditor(props: StepEditorProps) {
         <label className="check-row">
           <input
             type="checkbox"
+            aria-label="Breakpoint"
+            title="Pause a Debug/Builder session (or a run with breakpoints) before this step"
             checked={core.breakpoint === true}
             onChange={(e) =>
               patchCore((record) => {
@@ -911,7 +928,18 @@ function CasesEditor({ cases, error, onChange }: {
       })}
       <button
         className="btn secondary"
-        onClick={() => onChange([...cases, { value: '', children: [] }])}
+        onClick={() =>
+          onChange([
+            ...cases,
+            {
+              value: '',
+              // A case needs at least one child step to save/run.
+              children: [
+                { id: `comment-${Date.now()}`, type: 'utility.comment', text: 'Comment' },
+              ],
+            },
+          ])
+        }
       >
         Add case
       </button>

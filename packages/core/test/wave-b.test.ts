@@ -15,7 +15,7 @@ import { stepWording } from '../src/wording.js';
 describe('extended step types', () => {
   test('known types cover the extended catalogue with no duplicates', () => {
     // 101 palette types plus data.readSqlite (palette definition pending).
-    assert.equal(KNOWN_STEP_TYPES.length, 102);
+    assert.equal(KNOWN_STEP_TYPES.length, 104);
     assert.equal(new Set(KNOWN_STEP_TYPES).size, KNOWN_STEP_TYPES.length);
     for (const id of [
       'ui.lookup', 'ui.relatedListAction', 'ui.frameSwitch', 'ui.dragDrop',

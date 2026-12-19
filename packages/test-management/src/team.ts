@@ -97,3 +97,68 @@ export function queryAuditLog(
   }
   return matches;
 }
+
+/* ---------------- audit log as JSONL ---------------- */
+
+/**
+ * The audit log also travels as append-only JSONL (one entry per
+ * line) so it can live next to the project in git, merge by union,
+ * and be tailed/grepped without loading the whole state. The file
+ * side lives in the node entry point (AuditJsonlLog).
+ */
+
+const AUDIT_ENTITY_TYPES: ReadonlySet<string> = new Set([
+  'plan', 'suite', 'cycle', 'cycleItem', 'defect', 'run', 'schedule', 'member',
+]);
+
+/** Validate one audit entry; returns every problem found. */
+export function validateAuditEntry(entry: Partial<AuditEntry>): string[] {
+  const problems: string[] = [];
+  if (!entry.id?.trim()) problems.push('id is required');
+  if (!entry.at?.trim() || Number.isNaN(Date.parse(entry.at))) {
+    problems.push('at must be an ISO timestamp');
+  }
+  if (!entry.actorId?.trim()) problems.push('actorId is required');
+  if (!entry.actorName?.trim()) problems.push('actorName is required');
+  if (!isTeamRole(entry.actorRole)) problems.push('actorRole must be admin, editor, or viewer');
+  if (!entry.action?.trim()) problems.push('action is required');
+  if (!entry.entityType || !AUDIT_ENTITY_TYPES.has(entry.entityType)) {
+    problems.push('entityType is not a known entity type');
+  }
+  if (!entry.entityId?.trim()) problems.push('entityId is required');
+  return problems;
+}
+
+/** Serialise entries as JSONL (trailing newline, one entry per line). */
+export function auditEntriesToJsonl(entries: readonly AuditEntry[]): string {
+  return entries.map((entry) => `${JSON.stringify(entry)}\n`).join('');
+}
+
+export interface AuditJsonlParseResult {
+  entries: AuditEntry[];
+  /** Corrupt lines, reported with 1-based line numbers, never dropped silently. */
+  errors: Array<{ line: number; message: string }>;
+}
+
+/** Parse JSONL audit text. Blank lines are ignored; bad lines are reported. */
+export function parseAuditJsonl(text: string): AuditJsonlParseResult {
+  const entries: AuditEntry[] = [];
+  const errors: AuditJsonlParseResult['errors'] = [];
+  text.split('\n').forEach((line, index) => {
+    if (!line.trim()) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      errors.push({ line: index + 1, message: 'Line is not valid JSON.' });
+      return;
+    }
+    const problems = validateAuditEntry((parsed ?? {}) as Partial<AuditEntry>);
+    if (problems.length) {
+      errors.push({ line: index + 1, message: `Invalid audit entry: ${problems.join('; ')}.` });
+      return;
+    }
+    entries.push(parsed as AuditEntry);
+  });
+  return { entries, errors };
+}

@@ -1,11 +1,13 @@
 import type { ElementSnapshot, FieldResolution, OrgMetadata } from "./types.js";
+import { describeLwcComponent } from "./lwc.js";
 
 export type InteractionType = "set" | "clear" | "click" | "assert";
 
 export interface DraftStep {
   type:
     | "ui.setField" | "ui.click" | "ui.assert" | "ui.lookup" | "ui.select"
-    | "ui.multiSelect" | "ui.datePicker" | "ui.setChecked" | "ui.fileUpload";
+    | "ui.multiSelect" | "ui.datePicker" | "ui.setChecked" | "ui.fileUpload"
+    | "ui.selectTab" | "ui.tableRowAssert";
   object?: string;
   field?: string;
   label?: string;
@@ -16,6 +18,10 @@ export interface DraftStep {
   expected?: string;
   pageObject?: string;
   pageObjectField?: string;
+  /** Datatable captures: row text identifying the row. */
+  rowText?: string;
+  /** Datatable captures: column label from data-label. */
+  column?: string;
   /** Visible fallback flag: identification needs human confirmation. */
   needsRepair?: boolean;
 }
@@ -67,7 +73,11 @@ function valueTypeOf(fieldType: string | undefined, snapshot: ElementSnapshot): 
 function isClickable(snapshot: ElementSnapshot): boolean {
   const role = (snapshot.role ?? "").toLowerCase();
   const tag = snapshot.tagName.toLowerCase();
-  return role === "button" || role === "link" || tag === "button" || tag === "a";
+  const kind = describeLwcComponent(snapshot).kind;
+  return (
+    role === "button" || role === "link" || tag === "button" || tag === "a" ||
+    kind === "button" || kind === "tab"
+  );
 }
 
 /**
@@ -81,10 +91,19 @@ export function buildDraftStep(
   metadata?: OrgMetadata,
   opts: { interaction?: InteractionType; value?: string; expected?: string } = {},
 ): DraftResult {
-  const label = snapshot.label ?? snapshot.ariaLabel ?? snapshot.text ?? "";
+  const lwc = describeLwcComponent(snapshot);
+  const label =
+    lwc.label ?? snapshot.label ?? snapshot.ariaLabel ?? snapshot.text ?? "";
   const clickable = isClickable(snapshot);
   const interaction: InteractionType =
-    opts.interaction ?? (clickable ? "click" : snapshot.readOnly ? "assert" : "set");
+    opts.interaction ??
+    (lwc.kind === "datatable"
+      ? "assert"
+      : clickable
+        ? "click"
+        : snapshot.readOnly
+          ? "assert"
+          : "set");
   const value = opts.value ?? snapshot.value ?? "";
 
   let picklistValues: string[] | undefined;
@@ -99,9 +118,36 @@ export function buildDraftStep(
 
   let step: DraftStep;
   let description: string;
-  if (interaction === "click") {
-    step = { type: "ui.click", label: label || snapshot.text || "" };
-    description = `Click the ${step.label} button`;
+  if (lwc.kind === "tab") {
+    step = {
+      type: "ui.selectTab",
+      label: label || undefined,
+      needsRepair: lwc.needsRepair || undefined,
+    };
+    description = label
+      ? `Open the ${label} tab`
+      : "Open a tab (label needs confirming)";
+  } else if (lwc.kind === "datatable") {
+    const cellText = (snapshot.text ?? snapshot.value ?? "").trim();
+    step = {
+      type: "ui.tableRowAssert",
+      rowText: cellText || undefined,
+      column: lwc.columnLabel,
+      expected: cellText || undefined,
+      needsRepair: lwc.needsRepair || !cellText || undefined,
+    };
+    description = lwc.columnLabel
+      ? `Check the table row with "${cellText}" in the ${lwc.columnLabel} column`
+      : `Check the table row with "${cellText}" (column needs confirming)`;
+  } else if (interaction === "click") {
+    step = {
+      type: "ui.click",
+      label: label || snapshot.text || "",
+      needsRepair: lwc.needsRepair || undefined,
+    };
+    description = step.label
+      ? `Click the ${step.label} button`
+      : "Click a button (label needs confirming)";
   } else if (interaction === "assert") {
     step = {
       type: "ui.assert",
@@ -173,7 +219,12 @@ export function buildDraftStep(
     },
     interaction: {
       type: interaction,
-      options: clickable ? ["click"] : ["set", "clear", "assert"],
+      options:
+        lwc.kind === "datatable"
+          ? ["assert"]
+          : clickable
+            ? ["click"]
+            : ["set", "clear", "assert"],
       value,
     },
     waits: { waitForReady: true, timeoutMs: 30000 },

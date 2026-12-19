@@ -130,6 +130,8 @@ const MINIMAL: Record<StepType, Record<string, unknown>> = {
   'utility.customJs': { code: 'return { ok: true };' },
   'utility.wait': { durationMs: 100 },
   'test.call': { test: 'Create Lead' },
+  'api.httpCheck': { url: 'https://example.com/health', expectedStatus: 200 },
+  'assert.emailReceived': { source: 'mail/inbox', subjectContains: 'Welcome' },
 };
 
 function validateStep(step: Record<string, unknown>) {
@@ -138,7 +140,7 @@ function validateStep(step: Record<string, unknown>) {
 
 describe('required parameters for every step type', () => {
   test('the minimal step of every known type is valid', () => {
-    assert.equal(KNOWN_STEP_TYPES.length, 102);
+    assert.equal(KNOWN_STEP_TYPES.length, 104);
     for (const type of KNOWN_STEP_TYPES) {
       const result = validateStep({ type, ...MINIMAL[type] });
       assert.equal(result.valid, true, `${type}: ${result.errors.join('; ')}`);
@@ -172,6 +174,7 @@ describe('required parameters for every step type', () => {
       ['ui.assertVisible', 'label'],
       ['ui.assertHidden', 'label'],
       ['ui.waitForElement', 'label'],
+      ['assert.emailReceived', 'subjectContains'],
     ];
     for (const [type, param] of cases) {
       const step: Record<string, unknown> = { type, ...MINIMAL[type] };
@@ -204,6 +207,9 @@ describe('required parameters for every step type', () => {
       },
       { type: 'data.readSqlite', path: 'a.db', outputVariable: 'Rows', table: 't', query: 'SELECT 1' },
       { type: 'data.transform', variable: 'X', value: 'a', operation: 'shuffle' },
+      { type: 'api.httpCheck', url: 'https://example.com', method: 'POST' },
+      { type: 'api.httpCheck', url: 'https://example.com', expectedStatus: 99 },
+      { type: 'assert.emailReceived', source: 'mail/inbox' },
     ];
     for (const step of cases) {
       const result = validateStep(step);

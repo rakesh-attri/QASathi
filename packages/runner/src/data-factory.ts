@@ -422,6 +422,111 @@ export interface SqliteSourceOptions {
   table?: string;
   /** A single read-only SELECT statement. */
   query?: string;
+  /** Values bound to ? placeholders in the query, in order. */
+  parameters?: unknown[];
+}
+
+type SqliteDatabase = {
+  prepare(sql: string): { all(...params: unknown[]): Array<Record<string, unknown>> };
+  close(): void;
+};
+
+async function openSqlite(filePath: string): Promise<SqliteDatabase> {
+  let DatabaseSync: new (
+    path: string,
+    options?: { readOnly?: boolean },
+  ) => SqliteDatabase;
+  try {
+    const sqlite = (await import("node:sqlite")) as {
+      DatabaseSync: typeof DatabaseSync;
+    };
+    DatabaseSync = sqlite.DatabaseSync;
+  } catch {
+    throw new Error(
+      "This Node.js runtime does not provide node:sqlite, so SQLite data files cannot be read here. Use Node.js 22.5 or newer, or export the rows to CSV/JSON and use that as the data file.",
+    );
+  }
+  try {
+    return new DatabaseSync(filePath, { readOnly: true });
+  } catch (error) {
+    throw new Error(
+      `Could not open SQLite data file "${filePath}": ${error instanceof Error ? error.message : String(error)}. Check the path and that the file is a SQLite database.`,
+    );
+  }
+}
+
+/** Whether this runtime provides the built-in node:sqlite driver. */
+export async function sqliteDriverAvailable(): Promise<boolean> {
+  try {
+    const sqlite = (await import("node:sqlite")) as { DatabaseSync?: unknown };
+    return typeof sqlite.DatabaseSync === "function";
+  } catch {
+    return false;
+  }
+}
+
+function validateSelect(sql: string): string {
+  const cleaned = sql.trim().replace(/;+\s*$/, "");
+  if (!/^select\b/i.test(cleaned) || cleaned.includes(";")) {
+    throw new Error(
+      "SQLite data source queries must be a single read-only SELECT statement, for example: SELECT LastName, Company FROM leads",
+    );
+  }
+  return cleaned;
+}
+
+function bindParameters(parameters: unknown[] | undefined): unknown[] {
+  if (parameters === undefined) return [];
+  if (!Array.isArray(parameters)) {
+    throw new Error("SQLite query parameters must be a list of values bound to ? placeholders, in order.");
+  }
+  return parameters.map((value, i) => {
+    if (value === undefined || value === null) return null;
+    if (typeof value === "boolean") return value ? 1 : 0;
+    if (typeof value === "string" || typeof value === "number" || typeof value === "bigint") {
+      return value;
+    }
+    throw new Error(
+      `SQLite query parameter ${i + 1} must be text, a number, true/false, or null; got ${Array.isArray(value) ? "a list" : typeof value}.`,
+    );
+  });
+}
+
+function typedValue(value: unknown): unknown {
+  if (typeof value === "bigint") {
+    return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number(value)
+      : value.toString();
+  }
+  return value;
+}
+
+/**
+ * Run a single read-only SELECT against a SQLite database file and
+ * return typed rows (numbers stay numbers). This is the database
+ * driver behind data.databaseQuery steps; the database is opened
+ * read-only, so a test can never modify the file it queries.
+ */
+export async function querySqliteDatabase(
+  filePath: string,
+  query: string,
+  parameters?: unknown[],
+): Promise<Array<Record<string, unknown>>> {
+  const sql = validateSelect(query);
+  const db = await openSqlite(filePath);
+  try {
+    const rows = db.prepare(sql).all(...bindParameters(parameters));
+    return rows.map((row) =>
+      Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typedValue(value)])),
+    );
+  } catch (error) {
+    if (error instanceof Error && /SQLite query parameter/.test(error.message)) throw error;
+    throw new Error(
+      `SQLite query failed for "${filePath}": ${error instanceof Error ? error.message : String(error)}. Check the table and column names exist in the database.`,
+    );
+  } finally {
+    db.close();
+  }
 }
 
 /**
@@ -439,12 +544,7 @@ export async function readSqliteRows(
   }
   let sql: string;
   if (options.query) {
-    sql = options.query.trim().replace(/;+\s*$/, "");
-    if (!/^select\b/i.test(sql) || sql.includes(";")) {
-      throw new Error(
-        "SQLite data source queries must be a single read-only SELECT statement, for example: SELECT LastName, Company FROM leads",
-      );
-    }
+    sql = options.query;
   } else if (options.table) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(options.table)) {
       throw new Error(
@@ -457,48 +557,13 @@ export async function readSqliteRows(
       "A SQLite data file needs a table or query to read. Pass --data-table <table> or --data-query \"SELECT ...\" alongside --data.",
     );
   }
-
-  let DatabaseSync: new (
-    path: string,
-    options?: { readOnly?: boolean },
-  ) => {
-    prepare(sql: string): { all(): Array<Record<string, unknown>> };
-    close(): void;
-  };
-  try {
-    const sqlite = (await import("node:sqlite")) as {
-      DatabaseSync: typeof DatabaseSync;
-    };
-    DatabaseSync = sqlite.DatabaseSync;
-  } catch {
-    throw new Error(
-      "This Node.js runtime does not provide node:sqlite, so SQLite data files cannot be read here. Use Node.js 22.5 or newer, or export the rows to CSV/JSON and use that as the data file.",
-    );
-  }
-
-  let db: InstanceType<typeof DatabaseSync>;
-  try {
-    db = new DatabaseSync(filePath, { readOnly: true });
-  } catch (error) {
-    throw new Error(
-      `Could not open SQLite data file "${filePath}": ${error instanceof Error ? error.message : String(error)}. Check the path and that the file is a SQLite database.`,
-    );
-  }
-  try {
-    const rows = db.prepare(sql).all();
-    return rows.map((row) =>
-      Object.fromEntries(
-        Object.entries(row).map(([key, value]) => [
-          key,
-          value === null || value === undefined ? "" : String(value),
-        ]),
-      ),
-    );
-  } catch (error) {
-    throw new Error(
-      `SQLite query failed for "${filePath}": ${error instanceof Error ? error.message : String(error)}. Check the table and column names exist in the database.`,
-    );
-  } finally {
-    db.close();
-  }
+  const rows = await querySqliteDatabase(filePath, sql, options.parameters);
+  return rows.map((row) =>
+    Object.fromEntries(
+      Object.entries(row).map(([key, value]) => [
+        key,
+        value === null || value === undefined ? "" : String(value),
+      ]),
+    ),
+  );
 }

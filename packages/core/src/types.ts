@@ -38,6 +38,14 @@ export interface StepBase {
   name?: string;
   /** Disabled steps are skipped by the Runner. */
   disabled?: boolean;
+  /** Continue with later steps when this step fails. */
+  skipOnError?: boolean;
+  /**
+   * Capture a screenshot after this step and attach it to the step
+   * result. When capture is requested explicitly and the driver cannot
+   * provide a screenshot, the step fails with a clear message.
+   */
+  captureScreenshot?: boolean;
   /** Page object (named screen) this step's field belongs to, if any. */
   pageObject?: string;
   /** Field name inside that page object; resolved as a locator fallback. */
@@ -257,6 +265,12 @@ export interface DatabaseQueryStep extends StepBase {
   /** A single read-only SELECT statement. */
   query: string;
   outputVariable: string;
+  /** Values bound to ? placeholders in the query, in order. */
+  parameters?: ScalarValue[];
+  /** Assertions against the first row returned. */
+  assert?: Assertion[];
+  /** Exact number of rows the query must return. */
+  assertCount?: number;
 }
 
 export interface ReadSqliteStep extends StepBase {
@@ -268,6 +282,8 @@ export interface ReadSqliteStep extends StepBase {
   table?: string;
   /** A single read-only SELECT statement. Give exactly one of table / query. */
   query?: string;
+  /** Values bound to ? placeholders in the query, in order. */
+  parameters?: ScalarValue[];
 }
 
 export interface AssertValueStep extends StepBase {
@@ -330,6 +346,54 @@ export interface CustomJsStep extends StepBase {
   type: 'utility.customJs';
   code: string;
   output?: OutputMapping;
+  /** Sandbox time limit in milliseconds (1-60000, default 5000). */
+  timeoutMs?: number;
+}
+
+/**
+ * Check an external HTTP API (not Salesforce): send a GET (or HEAD)
+ * request and assert the status code and, optionally, that the body
+ * contains / does not contain text. Header values may use {Variable}
+ * references; never store secret values in the test file itself.
+ */
+export interface HttpCheckStep extends StepBase {
+  type: 'api.httpCheck';
+  url: string;
+  /** Defaults to GET. Only GET and HEAD are supported (read-only checks). */
+  method?: 'GET' | 'HEAD';
+  /** Expected HTTP status code. Defaults to 200. */
+  expectedStatus?: number;
+  bodyContains?: string;
+  bodyNotContains?: string;
+  headers?: Record<string, string>;
+  /** Map "status" / "body" to variable names. */
+  output?: OutputMapping;
+  /** Request time limit in milliseconds (default 15000). */
+  timeoutMs?: number;
+}
+
+/**
+ * Check that an email arrived: search a mail source (a local maildir
+ * folder, a folder of .eml files, a single .eml/.mbox file, or a
+ * mailbox source the host app injects) for a message matching every
+ * given criterion. At least one criterion is required. With
+ * timeoutMs above 0 the source is polled until a match arrives or
+ * the time runs out.
+ */
+export interface EmailCheckStep extends StepBase {
+  type: 'assert.emailReceived';
+  /** Maildir / folder / .eml / .mbox path, resolved like data files. */
+  source: string;
+  subjectContains?: string;
+  fromContains?: string;
+  toContains?: string;
+  bodyContains?: string;
+  /** Map "subject" / "from" / "to" / "date" / "body" to variables. */
+  output?: OutputMapping;
+  /** How long to keep polling for the email. Default 0 (check once). */
+  timeoutMs?: number;
+  /** Delay between polls when timeoutMs is above 0. Default 1000. */
+  pollIntervalMs?: number;
 }
 
 
@@ -618,7 +682,9 @@ export type Step =
   | AssertNotContainsStep | AssertNotEqualsStep | AssertGreaterThanStep
   | AssertLessThanStep | AssertMatchesStep | AssertEmptyStep
   | AssertNotEmptyStep | WaitStep | RepeatStep | TryCatchStep
-  | CallTestStep;
+  | CallTestStep
+  | HttpCheckStep
+  | EmailCheckStep;
 
 export type StepType = Step['type'];
 
@@ -682,6 +748,8 @@ export const KNOWN_STEP_TYPES: readonly StepType[] = [
   'assert.empty', 'assert.notEmpty', 'utility.wait', 'control.repeat',
   'control.tryCatch',
   'test.call',
+  'api.httpCheck',
+  'assert.emailReceived',
 ];
 
 /** One input a callable test declares for its callers. */

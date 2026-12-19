@@ -61,9 +61,18 @@ export interface ElementSnapshot {
   auraComponent?: string;
   /** Visible options for select-like elements. */
   options?: string[];
+  /** field-name attribute of lightning-input-field/output-field: the field API name. */
+  fieldNameAttribute?: string;
+  /** object-api-name attribute of the enclosing record form, when present. */
+  objectApiNameAttribute?: string;
+  /** label / alternative-text attribute of the Lightning host component. */
+  componentLabel?: string;
+  /** data-label attribute of a datatable cell: the column label. */
+  dataLabel?: string;
 }
 
 export type ResolutionMethod =
+  | "field-name-attribute"
   | "metadata-context"
   | "metadata-unique-label"
   | "api-name"

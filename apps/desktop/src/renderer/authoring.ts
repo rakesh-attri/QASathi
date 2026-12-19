@@ -202,7 +202,14 @@ export function validateStep(
       }
       continue;
     }
-    if (param.type === 'string-list') continue;
+    if (param.type === 'string-list') {
+      const list = Array.isArray(value) ? value : [];
+      if (param.required && list.filter((entry) => text(entry).trim()).length === 0) {
+        errors[param.name] =
+          `Add at least one ${param.name} entry, separated by commas.`;
+      }
+      continue;
+    }
     if (param.type === 'composite-requests') {
       const requests = Array.isArray(value) ? (value as CoreRecord[]) : [];
       if (requests.length === 0) {
@@ -239,6 +246,12 @@ export function validateStep(
       } else if (param.name === 'equals' && core.type === 'assert.count' &&
         (!Number.isInteger(value) || value < 0)) {
         errors[param.name] = 'Expected count must be a whole number of 0 or more.';
+      } else if (param.name === 'durationMs' && value <= 0) {
+        errors[param.name] = 'Wait duration must be greater than 0 milliseconds.';
+      } else if (param.name === 'times' && (!Number.isInteger(value) || value < 1)) {
+        errors[param.name] = 'Repeat count must be a whole number of at least 1.';
+      } else if (param.name === 'length' && (!Number.isInteger(value) || value < 1)) {
+        errors[param.name] = 'Length must be a whole number of at least 1.';
       }
       continue;
     }
@@ -288,6 +301,13 @@ export function validateStep(
       errors.cases = 'Add at least one case.';
     } else if (cases.some((c) => text(c.value).trim() === '')) {
       errors.cases = 'Every case needs a value to match.';
+    } else if (
+      cases.some(
+        (c) => !Array.isArray(c.children) || (c.children as unknown[]).length === 0,
+      )
+    ) {
+      errors.cases =
+        'Every case needs at least one child step. Add a step to the empty case.';
     } else {
       const values = cases.map((c) => text(c.value));
       const dup = values.find((v, i) => values.indexOf(v) !== i);
@@ -301,6 +321,58 @@ export function validateStep(
       errors._general =
         'Give exactly one of table (read every row) or query (a single read-only SELECT statement).';
     }
+  }
+  // Target-style UI steps: every locator parameter is optional on
+  // its own, but the step still needs one concrete target.
+  const TARGET_STEP_TYPES = new Set([
+    'ui.setChecked', 'ui.assertChecked', 'ui.selectRadio', 'ui.keyboard',
+    'ui.scrollTo', 'ui.waitForElement', 'ui.assertVisible', 'ui.assertHidden',
+    'ui.getText', 'ui.fileUpload',
+  ]);
+  if (TARGET_STEP_TYPES.has(core.type)) {
+    const hasTarget =
+      text(record.label).trim() !== '' ||
+      (text(record.object).trim() !== '' && text(record.field).trim() !== '') ||
+      text(record.pageObjectField).trim() !== '';
+    if (!hasTarget) {
+      errors._general =
+        'Give this step a target: an object and field, a visible label, ' +
+        'or a page-object field.';
+    }
+  }
+  if (
+    core.type === 'ui.assertUrl' &&
+    text(record.contains).trim() === '' && text(record.equals).trim() === ''
+  ) {
+    errors._general = 'Give the URL text to check: fill in contains or equals.';
+  }
+  if (
+    core.type === 'api.metadataDeployCheck' &&
+    text(record.deployId).trim() === '' && text(record.expectedStatus).trim() === ''
+  ) {
+    errors._general =
+      'Give a deploy id to check, or the expected deployment status.';
+  }
+  if (core.type === 'data.randomNumber') {
+    const min = record.min;
+    const max = record.max;
+    if (typeof min === 'number' && typeof max === 'number' && min > max) {
+      errors.max = 'Max must be greater than or equal to min.';
+    }
+  }
+  if (core.type === 'data.transform') {
+    const operation = text(record.operation).trim();
+    const known = [
+      'uppercase', 'lowercase', 'trim', 'length', 'reverse',
+      'substring', 'replace', 'append', 'prepend',
+    ];
+    if (operation && !known.includes(operation)) {
+      errors.operation =
+        `"${operation}" is not a known transform. Use one of: ${known.join(', ')}.`;
+    }
+  }
+  if (core.type === 'control.group' && text(record.groupName).trim() === '') {
+    errors.groupName = 'Group name is required, for example "Create lead".';
   }
   if (core.type === 'test.call') {
     const problem = validateTestReference(text(record.test), 'callable test', ctx);
@@ -462,6 +534,121 @@ export function insertStepAfter(
     ...siblings.slice(index + 1),
   ]);
   return inserted ?? [...steps, newStep];
+}
+
+/** Insert a step before/after a target step (palette drag-and-drop). */
+export function insertStepAt(
+  steps: UiStep[],
+  newStep: UiStep,
+  targetId: string,
+  position: 'before' | 'after',
+): UiStep[] {
+  const inserted = mapSiblings(steps, targetId, (siblings, index) =>
+    position === 'before'
+      ? [...siblings.slice(0, index), newStep, ...siblings.slice(index)]
+      : [...siblings.slice(0, index + 1), newStep, ...siblings.slice(index + 1)],
+  );
+  return inserted ?? [...steps, newStep];
+}
+
+/** Ancestor chain (root first) for a step, for single-step runs. */
+export function stepAncestors(steps: UiStep[], id: string): UiStep[] {
+  for (const step of steps) {
+    if (step.id === id) return [];
+    if (step.children) {
+      const found = stepAncestors(step.children, id);
+      if (found.length > 0 || step.children.some((child) => child.id === id)) {
+        return [step, ...found];
+      }
+    }
+  }
+  return [];
+}
+
+export interface GroupResult {
+  steps: UiStep[];
+  groupId: string;
+  message: string;
+}
+
+/**
+ * Group the selected steps into one control.group step. All selected
+ * steps must sit at the same checklist level (same parent); returns
+ * null otherwise so the caller can explain instead of guessing.
+ */
+export function groupSteps(
+  steps: UiStep[],
+  selectedIds: string[],
+  groupName: string,
+): GroupResult | null {
+  const name = groupName.trim();
+  if (selectedIds.length < 2 || !name) return null;
+  const wanted = new Set(selectedIds);
+  let result: GroupResult | null = null;
+  const walk = (list: UiStep[]): UiStep[] | null => {
+    const picked = list.filter((step) => wanted.has(step.id));
+    if (picked.length === wanted.size) {
+      const groupId = `group-${Date.now().toString(36)}-${picked.length}`;
+      const group: UiStep = {
+        id: groupId,
+        core: {
+          id: groupId,
+          type: 'control.group',
+          groupName: name,
+          children: picked.map((step) => step.core),
+        } as unknown as CoreStep,
+        status: 'pending',
+        children: picked,
+      };
+      const firstIndex = list.findIndex((step) => wanted.has(step.id));
+      const rest = list.filter((step) => !wanted.has(step.id));
+      result = {
+        steps: [],
+        groupId,
+        message:
+          `Grouped ${picked.length} steps into "${name}". ` +
+          'Select the group and choose Ungroup to undo.',
+      };
+      return [...rest.slice(0, firstIndex), group, ...rest.slice(firstIndex)];
+    }
+    if (picked.length > 0) return null; // selection spans levels
+    let changed = false;
+    const next = list.map((step) => {
+      if (!step.children || changed) return step;
+      const mapped = walk(step.children);
+      if (!mapped) return step;
+      changed = true;
+      return { ...step, children: mapped };
+    });
+    return changed ? next : null;
+  };
+  const next = walk(steps);
+  if (!next || !result) return null;
+  return { ...(result as GroupResult), steps: next };
+}
+
+/** Replace a group step with its children, in place. */
+export function ungroupStep(steps: UiStep[], id: string): OperationResult | null {
+  let result: OperationResult | null = null;
+  const next = mapSiblings(steps, id, (siblings, index) => {
+    const step = siblings[index]!;
+    if (step.core.type !== 'control.group' || !step.children?.length) {
+      return siblings;
+    }
+    const name = text(asRecord(step.core).groupName) || 'Group';
+    result = {
+      steps: [],
+      selectId: step.children[0]!.id,
+      message: `Ungrouped "${name}" back into ${step.children.length} steps.`,
+    };
+    return [
+      ...siblings.slice(0, index),
+      ...step.children,
+      ...siblings.slice(index + 1),
+    ];
+  });
+  if (!next || !result) return null;
+  return { ...(result as OperationResult), steps: next };
 }
 
 /* ---------------- variables ---------------- */

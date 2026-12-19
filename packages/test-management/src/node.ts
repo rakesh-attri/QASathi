@@ -4,6 +4,8 @@ import { parseState } from './store.js';
 import { emptyState, type TestManagementState, type TestManagementStore } from './types.js';
 
 export * from './index.js';
+export * from './git-project.js';
+export * from './audit-jsonl.js';
 
 /**
  * JSON file store. Writes are atomic (temp file + rename) so a crash

@@ -19,17 +19,27 @@ export function labelCandidates(step: {
   object?: string;
   field?: string;
   label?: string;
+  fieldLabel?: string;
 }): string[] {
   const out: string[] = [];
   const add = (value?: string) => {
-    const v = value?.trim();
+    // Captured labels can carry the required marker ("*Last Name").
+    const v = value?.replace(/^\*\s*/, "").trim();
     if (v && !out.some((x) => x.toLowerCase() === v.toLowerCase())) out.push(v);
   };
   add(step.label);
+  // The metadata label captured with the step ("Account Name" for
+  // Contact.AccountId) is the most reliable on-screen text.
+  add(step.fieldLabel);
   if (step.field) {
     const human = humanizeFieldName(step.field);
     if (step.object) add(`${humanizeFieldName(step.object)} ${human}`);
     add(human);
+    // Reference fields render as "<Target> Name", not "<Target> Id".
+    if (/ Id$/.test(human)) {
+      add(`${human.slice(0, -3)} Name`);
+      add(human.slice(0, -3));
+    }
     add(step.field);
   }
   if (step.label && step.object) {

@@ -178,6 +178,8 @@ const REQUIRED_PARAMETERS: Record<StepType, readonly RequiredParameter[]> = {
   'utility.customJs': [req('code')],
   'utility.wait': [req('durationMs', 'number')],
   'test.call': [req('test')],
+  'api.httpCheck': [req('url')],
+  'assert.emailReceived': [req('source')],
 };
 
 /** Required parameter names per step type, for editors and checks. */
@@ -561,11 +563,54 @@ function checkCrossFieldRules(
         }
       }
       break;
+    case 'api.httpCheck': {
+      if (
+        step.method !== undefined &&
+        step.method !== 'GET' &&
+        step.method !== 'HEAD'
+      ) {
+        errors.push(
+          `${path}.method: must be "GET" or "HEAD" when present; ` +
+            'the external API check is read-only.',
+        );
+      }
+      if (
+        step.expectedStatus !== undefined &&
+        (typeof step.expectedStatus !== 'number' ||
+          !Number.isInteger(step.expectedStatus) ||
+          step.expectedStatus < 100 ||
+          step.expectedStatus > 599)
+      ) {
+        errors.push(
+          `${path}.expectedStatus: must be an HTTP status code between 100 and 599 when present.`,
+        );
+      }
+      if (
+        step.headers !== undefined &&
+        (!isRecord(step.headers) ||
+          Object.values(step.headers).some((value) => typeof value !== 'string'))
+      ) {
+        errors.push(
+          `${path}.headers: must be an object of header names to text values when present (use {Variable} references for values set at run time).`,
+        );
+      }
+      break;
+    }
+    case 'assert.emailReceived': {
+      const criteria = ['subjectContains', 'fromContains', 'toContains', 'bodyContains'] as const;
+      if (!criteria.some((name) => isNonEmptyString(step[name]))) {
+        errors.push(
+          `${path}: assert.emailReceived needs at least one of subjectContains, ` +
+            'fromContains, toContains, or bodyContains, so it checks for a specific email.',
+        );
+      }
+      break;
+    }
     default:
       break;
   }
   // Optional parameters with a fixed shape, checked only when present.
-  for (const name of ['createOpportunity', 'shouldExist', 'allOrNone'] as const) {
+  for (const name of ['createOpportunity', 'shouldExist', 'allOrNone', 'skipOnError', 'captureScreenshot'] as const) {
     if (step[name] !== undefined && typeof step[name] !== 'boolean') {
       errors.push(`${path}.${name}: must be true or false when present.`);
     }
@@ -578,6 +623,8 @@ function checkCrossFieldRules(
     'max',
     'offsetDays',
     'by',
+    'pollIntervalMs',
+    'assertCount',
   ] as const) {
     if (
       step[name] !== undefined &&
@@ -585,6 +632,17 @@ function checkCrossFieldRules(
     ) {
       errors.push(`${path}.${name}: must be a number when present.`);
     }
+  }
+  if (
+    step.parameters !== undefined &&
+    (!Array.isArray(step.parameters) ||
+      step.parameters.some(
+        (value) => value !== null && typeof value === 'object',
+      ))
+  ) {
+    errors.push(
+      `${path}.parameters: must be a list of text, number, true/false, or null values bound to ? placeholders.`,
+    );
   }
 }
 

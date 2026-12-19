@@ -33,6 +33,7 @@ export interface ExecutionsViewProps {
   onDecide: (decision: 'continue' | 'abort', runId: string) => void;
   onAbort: (runId?: string) => void;
   onExport: (runId: string) => void;
+  onExportPdf: (runId: string) => void;
 }
 
 function statusMark(status: string): string {
@@ -58,6 +59,11 @@ function StepResultRows({ results }: { results: RunStepResult[] }) {
             {result.explanation && <span className="exec-explanation">{result.explanation}</span>}
             {!result.explanation && result.error && (
               <span className="exec-explanation">{result.error}</span>
+            )}
+            {result.status === 'failed' && !result.screenshotDataUrl && result.screenshotError && (
+              <span className="exec-screenshot-error">
+                No screenshot: {result.screenshotError}
+              </span>
             )}
           </span>
           {result.screenshotDataUrl && (
@@ -114,6 +120,9 @@ export default function ExecutionsView(props: ExecutionsViewProps) {
             {paused.result.label}
           </strong>
           {paused.result.explanation && <p>{paused.result.explanation}</p>}
+          {paused.result.status === 'failed' && !paused.result.screenshotDataUrl && paused.result.screenshotError && (
+            <p className="exec-screenshot-error">No screenshot: {paused.result.screenshotError}</p>
+          )}
           <div className="exec-paused-actions">
             <button className="btn primary" onClick={() => props.onDecide('continue', paused.runId)}>
               Continue
@@ -202,9 +211,18 @@ export default function ExecutionsView(props: ExecutionsViewProps) {
                     {selected.testName} — {selected.status}
                     {selected.flaky ? <> <FlakyBadge attempts={selected.attempts} /></> : null}
                   </strong>
-                  <button className="btn secondary" onClick={() => props.onExport(selected.id)}>
-                    Export HTML report
-                  </button>
+                  <span className="exec-export-actions">
+                    <button className="btn secondary" onClick={() => props.onExport(selected.id)}>
+                      Export HTML report
+                    </button>
+                    <button
+                      className="btn secondary"
+                      title="Save this run report as a PDF file"
+                      onClick={() => props.onExportPdf(selected.id)}
+                    >
+                      Export PDF report
+                    </button>
+                  </span>
                 </div>
                 {selected.attempts && selected.attempts > 1 && (
                   <p className="hint">

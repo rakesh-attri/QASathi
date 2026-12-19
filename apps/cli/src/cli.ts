@@ -21,12 +21,17 @@ import {
   readSqliteRows,
   reportToHtmlWithVideo,
   reportToJUnitXml,
+  reportToPdf,
   runTestCase,
   type RunReport,
 } from '@orgsaathi/runner';
 import { TestManagementService } from '@orgsaathi/test-management';
 import { JsonFileStore } from '@orgsaathi/test-management/node';
-import { PlaywrightUiDriver } from '@orgsaathi/playwright-driver';
+import {
+  PlaywrightUiDriver,
+  type BrowserChannel,
+  type BrowserEngine,
+} from '@orgsaathi/playwright-driver';
 import {
   exchangeJwtBearer,
   jwtOptionsFromEnv,
@@ -52,7 +57,8 @@ const USAGE = [
   '  orgsaathi validate <file>          Validate a test case file',
   '  orgsaathi run <file> --dry-run     Print the steps without running them',
   '  orgsaathi run <file> [--data rows.csv|rows.xlsx|rows.db] [--data-table <t>|--data-query <sql>]',
-  '                       [--report report.html|--report junit[=<file>]|--junit <file>]',
+  '                       [--report report.html|report.pdf|--report junit[=<file>]|--report pdf[=<file>]|--junit <file>]',
+  '                       [--mode run|builder] [--screenshot-each-step]',
   '                       [--auth token|jwt] [--url <url>] [--video <dir>] [--screenshots <dir>]',
   '  orgsaathi data generate --object Lead --count 50 --tag <tag> [--seed 42] [--dry-run] [--auth jwt]',
   '  orgsaathi data cleanup --tag <tag> [--object Lead] [--dry-run] [--auth jwt]',
@@ -178,8 +184,12 @@ export interface RunFlags {
   auth?: string;
   /** JUnit XML report path from --junit <file>. */
   junit?: string;
-  /** Report format override from --report-format html|junit. */
+  /** Report format override from --report-format html|junit|pdf. */
   reportFormat?: string;
+  /** Run mode from --mode run|builder (debug needs the Studio session). */
+  mode?: string;
+  /** Capture a screenshot after every step, from --screenshot-each-step. */
+  screenshotEachStep?: boolean;
   /** SQLite table for --data <file>.db, from --data-table. */
   dataTable?: string;
   /** SQLite SELECT for --data <file>.db, from --data-query. */
@@ -197,6 +207,8 @@ export function parseRunFlags(args: string[]): RunFlags {
     auth: flagValue(args, '--auth'),
     junit: flagValue(args, '--junit'),
     reportFormat: flagValue(args, '--report-format'),
+    mode: flagValue(args, '--mode'),
+    screenshotEachStep: args.includes('--screenshot-each-step') ? true : undefined,
     dataTable: flagValue(args, '--data-table'),
     dataQuery: flagValue(args, '--data-query'),
   };
@@ -255,23 +267,31 @@ export async function resolveSalesforceAuth(
 }
 
 export interface ReportTarget {
-  format: 'html' | 'junit';
+  format: 'html' | 'junit' | 'pdf';
   path: string;
 }
 
 /**
  * Work out where the report goes:
  *   --report report.html        HTML report
+ *   --report report.pdf         PDF report
  *   --report junit              JUnit XML to orgsaathi-results.xml
  *   --report junit=<file>       JUnit XML to <file> (junit:<file> too)
+ *   --report pdf                PDF report to orgsaathi-report.pdf
+ *   --report pdf=<file>         PDF report to <file> (pdf:<file> too)
  *   --junit <file>              JUnit XML to <file>
- *   --report <file> --report-format junit
+ *   --report <file> --report-format junit|pdf
  */
 export function resolveReportTarget(
   flags: RunFlags,
 ): ReportTarget | { error: string } | undefined {
-  if (flags.reportFormat !== undefined && flags.reportFormat !== 'html' && flags.reportFormat !== 'junit') {
-    return { error: `Unknown --report-format "${flags.reportFormat}". Use html or junit.` };
+  if (
+    flags.reportFormat !== undefined &&
+    flags.reportFormat !== 'html' &&
+    flags.reportFormat !== 'junit' &&
+    flags.reportFormat !== 'pdf'
+  ) {
+    return { error: `Unknown --report-format "${flags.reportFormat}". Use html, junit, or pdf.` };
   }
   if (flags.junit && !flags.report) return { format: 'junit', path: flags.junit };
   if (!flags.report) return undefined;
@@ -280,7 +300,15 @@ export function resolveReportTarget(
   }
   const junitMatch = /^junit[=:](.+)$/.exec(flags.report);
   if (junitMatch) return { format: 'junit', path: junitMatch[1] };
-  return { format: flags.reportFormat === 'junit' ? 'junit' : 'html', path: flags.report };
+  if (flags.report === 'pdf') {
+    return { format: 'pdf', path: 'orgsaathi-report.pdf' };
+  }
+  const pdfMatch = /^pdf[=:](.+)$/.exec(flags.report);
+  if (pdfMatch) return { format: 'pdf', path: pdfMatch[1] };
+  if (flags.reportFormat === 'junit' || flags.reportFormat === 'pdf') {
+    return { format: flags.reportFormat, path: flags.report };
+  }
+  return { format: /\.pdf$/i.test(flags.report) ? 'pdf' : 'html', path: flags.report };
 }
 
 /**
@@ -305,7 +333,8 @@ export function resolveReportTargets(
 function stepsNeedSalesforce(steps: Step[]): boolean {
   return steps.some(
     (step) =>
-      step.type.startsWith('api.') ||
+      // api.httpCheck checks an external API, not Salesforce.
+      (step.type.startsWith('api.') && step.type !== 'api.httpCheck') ||
       step.type.startsWith('salesforce.') ||
       ('children' in step && step.children ? stepsNeedSalesforce(step.children) : false) ||
       ('elseChildren' in step && step.elseChildren
@@ -406,6 +435,17 @@ export async function runCliAsync(
     return { exitCode: 1, stdout: [], stderr: [`${file} is not a valid test case:`, ...errors.map((e) => `  - ${e}`)] };
   }
   const flags = parseRunFlags(rest);
+  if (flags.mode !== undefined && flags.mode !== 'run' && flags.mode !== 'builder') {
+    return {
+      exitCode: 2,
+      stdout: [],
+      stderr: [
+        flags.mode === 'debug'
+          ? 'Debug mode pauses before each step and needs the interactive Studio session; the CLI cannot drive stepping. Use --mode run or --mode builder here.'
+          : `Unknown --mode "${flags.mode}". Use --mode run or --mode builder.`,
+      ],
+    };
+  }
   const reportTargets = resolveReportTargets(flags);
   if ('error' in reportTargets) {
     return { exitCode: 2, stdout: [], stderr: [reportTargets.error] };
@@ -469,13 +509,35 @@ export async function runCliAsync(
 
   const url = flags.url ?? env.ORGSAATHI_BASE_URL;
   const videoWarnings: string[] = [];
-  const ui = new PlaywrightUiDriver({
-    baseUrl: instanceUrl ?? url,
-    screenUrlTemplate: url ? () => url : undefined,
-    screenshotDir: flags.screenshots ?? 'orgsaathi-screenshots',
-    recordVideoDir: flags.videoDir ? resolve(flags.videoDir) : undefined,
-    onWarning: (message) => videoWarnings.push(message),
-  });
+  let ui: PlaywrightUiDriver;
+  try {
+    ui = new PlaywrightUiDriver({
+      baseUrl: instanceUrl ?? url,
+      screenUrlTemplate: url ? () => url : undefined,
+      screenshotDir: flags.screenshots ?? 'orgsaathi-screenshots',
+      recordVideoDir: flags.videoDir ? resolve(flags.videoDir) : undefined,
+      onWarning: (message) => videoWarnings.push(message),
+      // Explicit env passed to the CLI wins; otherwise the driver
+      // reads ORGSAATHI_BROWSER / ORGSAATHI_BROWSER_CHANNEL itself.
+      // Cast so an unknown value reaches the driver's own validation
+      // and comes back as the clean error below, not a type error.
+      ...(env.ORGSAATHI_BROWSER
+        ? { browser: env.ORGSAATHI_BROWSER as BrowserEngine }
+        : {}),
+      ...(env.ORGSAATHI_BROWSER_CHANNEL
+        ? { channel: env.ORGSAATHI_BROWSER_CHANNEL as BrowserChannel }
+        : {}),
+    });
+  } catch (error) {
+    // Driver construction validates the browser selection (for
+    // example an unknown ORGSAATHI_BROWSER). Report it as one clean
+    // line with exit 1, never a stack trace.
+    return {
+      exitCode: 1,
+      stdout: [],
+      stderr: [error instanceof Error ? error.message : String(error)],
+    };
+  }
   // Message/label assertions read the live page text through the driver page.
   const uiWithPage = ui as typeof ui & {
     readMessage?: () => Promise<string>;
@@ -523,6 +585,8 @@ export async function runCliAsync(
         testCase as never,
         { ui, api },
         {
+          mode: flags.mode === 'builder' ? 'builder' : 'run',
+          screenshotEachStep: flags.screenshotEachStep,
           initialVariables: iterations[i],
           readFile: readLocal,
           readBinaryFile: readLocalBinary,
@@ -553,6 +617,9 @@ export async function runCliAsync(
     if (reportTarget.format === 'junit') {
       writeFileSync(reportTarget.path, reportToJUnitXml(reports));
       stdout.push(`JUnit report written to ${reportTarget.path}`);
+    } else if (reportTarget.format === 'pdf') {
+      writeFileSync(reportTarget.path, reportToPdf(reports));
+      stdout.push(`PDF report written to ${reportTarget.path}`);
     } else {
       const videoPath = ui.videoPath
         ? relative(dirname(resolve(reportTarget.path)), ui.videoPath)

@@ -216,6 +216,74 @@ export class SalesforceService {
     };
   }
 
+  /**
+   * Record API for the active connection (data factory generate /
+   * list / cleanup), or null when no org is connected. Each call
+   * refreshes the access token once on a 401, like describe does.
+   * Main-process only; tokens never reach the renderer.
+   */
+  async dataFactoryApi(): Promise<{
+    instanceUrl: string;
+    environment: SalesforceEnvironment;
+    api: {
+      createRecords(
+        object: string,
+        records: Array<Record<string, unknown>>,
+      ): Promise<Array<{ id?: string; success: boolean; errors: Array<{ message: string }> }>>;
+      deleteRecords(
+        ids: string[],
+      ): Promise<Array<{ id?: string; success: boolean; errors: Array<{ message: string }> }>>;
+      query(soql: string): Promise<{ records: Array<Record<string, unknown>>; nextRecordsUrl?: string }>;
+      queryAll(soql: string): Promise<Array<Record<string, unknown>>>;
+    };
+  } | null> {
+    if (!this.#connection) return null;
+    // Ensure a live access token before handing the API out, so a
+    // dead refresh token fails here with the OAuth error, not midway
+    // through record creation.
+    await this.#restClient();
+    const connection = this.#connection;
+    return {
+      instanceUrl: connection.instanceUrl,
+      environment: connection.environment,
+      api: {
+        createRecords: (object, records) =>
+          this.#withRefreshRetry((client) => client.createRecords(object, records)),
+        deleteRecords: (ids) =>
+          this.#withRefreshRetry((client) => client.deleteRecords(ids)),
+        query: (soql) => this.#withRefreshRetry((client) => client.query(soql)),
+        queryAll: (soql) => this.#withRefreshRetry((client) => client.queryAll(soql)),
+      },
+    };
+  }
+
+  /**
+   * Runner session for a stored connection that is not necessarily
+   * the active one (multi-org runs). Refreshes an access token for
+   * that persona; when Salesforce rotates the refresh token,
+   * onRotated receives the replacement so the caller can persist it
+   * against the right persona. Main-process only.
+   */
+  async sessionForConnection(
+    connection: StoredConnection,
+    onRotated?: (connection: StoredConnection) => void,
+  ): Promise<{ instanceUrl: string; accessToken: string; frontDoorUrl: string }> {
+    const tokens = await refreshAccessToken({
+      environment: connection.environment,
+      clientId: connection.clientId,
+      refreshToken: connection.refreshToken,
+      ...(this.#deps.fetch ? { fetch: this.#deps.fetch } : {}),
+    });
+    if (tokens.refreshToken && tokens.refreshToken !== connection.refreshToken) {
+      onRotated?.({ ...connection, refreshToken: tokens.refreshToken });
+    }
+    return {
+      instanceUrl: connection.instanceUrl,
+      accessToken: tokens.accessToken,
+      frontDoorUrl: buildFrontDoorUrl(connection.instanceUrl, tokens.accessToken),
+    };
+  }
+
   async describeObject(objectApiName: string): Promise<ObjectDescribe> {
     return this.#withRefreshRetry((client) => client.describeObject(objectApiName));
   }

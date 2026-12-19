@@ -359,8 +359,17 @@ export class PersonaService {
     return this.list();
   }
 
-  /** Make a persona active and return its stored connection for adoption. */
-  activate(id: string): StoredConnection {
+  /** Summary for one persona, or undefined when it no longer exists. */
+  summary(id: string): PersonaSummary | undefined {
+    return this.list().find((persona) => persona.id === id);
+  }
+
+  /**
+   * Stored connection for a persona without making it active
+   * (multi-org runs sign in to several personas at once). Main
+   * process only: the result carries the refresh token.
+   */
+  connectionFor(id: string): StoredConnection {
     const persona = this.#state.personas.find((p) => p.id === id);
     if (!persona) throw new Error('That connection no longer exists.');
     const refreshToken = persona.encryptedRefreshToken
@@ -371,14 +380,40 @@ export class PersonaService {
         `${persona.name} has no stored sign-in on this computer. Connect it once to sign in.`,
       );
     }
-    this.#state.activeId = persona.id;
-    this.#persist();
     return {
       clientId: persona.clientId,
       environment: persona.environment,
       instanceUrl: persona.instanceUrl,
       refreshToken,
     };
+  }
+
+  /**
+   * Replace a persona's stored sign-in after refresh-token rotation,
+   * without changing which persona is active.
+   */
+  updateConnection(id: string, connection: StoredConnection): void {
+    const persona = this.#state.personas.find((p) => p.id === id);
+    if (!persona) return;
+    persona.environment = connection.environment;
+    persona.clientId = connection.clientId;
+    persona.instanceUrl = connection.instanceUrl;
+    if (this.#cipher.available()) {
+      persona.encryptedRefreshToken = this.#cipher.encrypt(connection.refreshToken);
+      this.#memoryTokens.delete(persona.id);
+    } else {
+      delete persona.encryptedRefreshToken;
+      this.#memoryTokens.set(persona.id, connection.refreshToken);
+    }
+    this.#persist();
+  }
+
+  /** Make a persona active and return its stored connection for adoption. */
+  activate(id: string): StoredConnection {
+    const connection = this.connectionFor(id);
+    this.#state.activeId = id;
+    this.#persist();
+    return connection;
   }
 
   remove(id: string): PersonaSummary[] {
@@ -408,6 +443,32 @@ export class PersonaService {
 
 export const PROJECT_FILE = 'orgsaathi.project.json';
 
+/**
+ * Admin guards as stored in the project file (no secrets): which
+ * orgs may run, and the production safety rails. The renderer panel
+ * edits exactly this shape.
+ */
+export interface AdminGuardsState {
+  /** Instance URLs the Runner may connect to. Empty = no restriction. */
+  allowedOrgs: string[];
+  /** Ask for explicit confirmation before touching a production org. */
+  prodGuard: boolean;
+  /** Block destructive steps (delete) in production orgs. */
+  blockDestructiveInProd: boolean;
+}
+
+/**
+ * Jira configuration as stored in the project file. The API token is
+ * present only as OS-encrypted ciphertext (safeStorage); the plain
+ * token is never written to project files or returned to the renderer.
+ */
+export interface JiraStoredConfig {
+  baseUrl: string;
+  email: string;
+  projectKey: string;
+  encryptedApiToken?: string;
+}
+
 export interface ProjectFileData {
   formatVersion: 1;
   name: string;
@@ -416,6 +477,8 @@ export interface ProjectFileData {
   profiles?: ProfilesState;
   connections?: PersonasState;
   testManagement?: unknown;
+  adminGuards?: AdminGuardsState;
+  jira?: JiraStoredConfig;
 }
 
 export interface RecentProject {
@@ -486,7 +549,9 @@ export class ProjectStore {
   }
 
   /** JsonStore view of one section of the project file. */
-  section<T>(key: 'settings' | 'profiles' | 'connections' | 'testManagement'): JsonStore<T> {
+  section<T>(
+    key: 'settings' | 'profiles' | 'connections' | 'testManagement' | 'adminGuards' | 'jira',
+  ): JsonStore<T> {
     return {
       read: (fallback) => (this.#data[key] as T | undefined) ?? fallback,
       write: (value) => {

@@ -104,3 +104,24 @@ prints a sample record.
 Data-driven runs accept CSV, Excel (`.xlsx`), and SQLite
 (`--data rows.db --data-table leads` or
 `--data-query "SELECT ... FROM leads"`) row sources.
+
+## Validating these examples locally
+
+```bash
+node docs/ci/validate-examples.mjs
+```
+
+This parses the three YAML examples, structurally checks all four
+files (jobs/stages, JUnit publishing, cleanup-on-failure; the
+Jenkinsfile gets brace/structure checks only — there is no
+Groovy/Jenkins runtime in this repo), verifies every OrgSaathi
+command uses a real subcommand and known flags, and runs each
+example's command form locally in dry-run mode
+(`data generate` / `run` / `data cleanup` with `--dry-run`, no org
+touched) when the CLI is built.
+
+Honest proof level: the examples are validated locally as above;
+they have **not** been executed on real GitHub/GitLab/Jenkins/Azure
+runners from this repo. The first real run on each system — with
+your secrets and org — is the remaining proof, and the dry-run step
+in the validator is the closest local equivalent.

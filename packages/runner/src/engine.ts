@@ -1,5 +1,8 @@
 import type {
+  DebugGateDecision,
+  DebugGateInfo,
   Drivers,
+  RunMode,
   RunOptions,
   RunReport,
   Step,
@@ -7,8 +10,9 @@ import type {
   TestCase,
 } from "./types.js";
 import { parseXlsx } from "./excel.js";
-import { readSqliteRows } from "./data-factory.js";
-import { Script } from "node:vm";
+import { querySqliteDatabase, readSqliteRows } from "./data-factory.js";
+import { runSandboxedJs } from "./custom-js.js";
+import { createFileEmailSource, findEmail } from "./email-source.js";
 import type { UiActionResult } from "./types.js";
 
 type Variables = Record<string, unknown>;
@@ -178,6 +182,19 @@ export function describeStep(step: Step): string {
     case "utility.comment": return String(s.text ?? "Comment");
     case "utility.log": return `Log: ${String(s.message ?? "")}`;
     case "utility.fail": return `Fail the test: ${String(s.message ?? "")}`;
+    case "api.httpCheck":
+      return s.bodyContains
+        ? `Check ${String(s.method ?? "GET")} ${String(s.url ?? "")} returns ${String(s.expectedStatus ?? 200)} and contains "${String(s.bodyContains)}"`
+        : `Check ${String(s.method ?? "GET")} ${String(s.url ?? "")} returns ${String(s.expectedStatus ?? 200)}`;
+    case "assert.emailReceived": {
+      const criteria = [
+        s.subjectContains ? `subject contains "${String(s.subjectContains)}"` : "",
+        s.fromContains ? `from contains "${String(s.fromContains)}"` : "",
+        s.toContains ? `to contains "${String(s.toContains)}"` : "",
+        s.bodyContains ? `body contains "${String(s.bodyContains)}"` : "",
+      ].filter(Boolean);
+      return `Check an email was received (${criteria.join(", ")})`;
+    }
     default: return describeExtendedStep(s) ?? step.type;
   }
 }
@@ -279,6 +296,10 @@ interface Context {
   results: StepResult[];
   now: () => number;
   aborted: boolean;
+  /** The caller stopped the run (debug abort / pause abort). */
+  userAborted: boolean;
+  /** Execution-order index handed to the debug gate. */
+  gateIndex: number;
   depth: number;
   /** Linked-test chain (setup / teardown / Call Test) for cycle detection. */
   callStack: string[];
@@ -286,6 +307,46 @@ interface Context {
 }
 
 class BreakSignal extends Error {}
+
+/**
+ * Immediate stop with no teardown or Finally steps. Used internally
+ * by debug step-backward, which discards the attempt and replays
+ * from the start; it is never a user-facing failure.
+ */
+export class RunHaltedSignal extends Error {
+  constructor() {
+    super("Run halted for replay.");
+  }
+}
+
+/**
+ * Capture a screenshot without ever masking the step outcome: the
+ * result carries either the screenshot or a plain-language reason
+ * none could be attached.
+ */
+export async function captureStepScreenshot(
+  drivers: Drivers,
+): Promise<{ screenshot?: string; screenshotError?: string }> {
+  if (!drivers.ui.screenshot) {
+    return {
+      screenshotError:
+        "No screenshot is attached because the connected driver does not provide screenshots.",
+    };
+  }
+  try {
+    const screenshot = await drivers.ui.screenshot();
+    if (!screenshot) {
+      return {
+        screenshotError: "No screenshot is attached because the driver returned an empty screenshot.",
+      };
+    }
+    return { screenshot };
+  } catch (error) {
+    return {
+      screenshotError: `No screenshot is attached because capture failed: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
 
 function checkAssertions(
   assertions: Array<Record<string, unknown>>,
@@ -430,8 +491,14 @@ async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, str
       return Object.keys(output).length ? output : undefined;
     }
     case "ui.screenshot": {
-      const shot = await ctx.drivers.ui.screenshot?.();
-      return shot ? { screenshot: shot } : undefined;
+      const captured = await captureStepScreenshot(ctx.drivers);
+      if (!captured.screenshot) {
+        throw new Error(
+          `${captured.screenshotError} A screenshot step must produce a screenshot; ` +
+            "connect through the desktop app or CLI browser driver, or remove the step.",
+        );
+      }
+      return { screenshot: captured.screenshot };
     }
     case "api.create": {
       const record = await ctx.drivers.api.create(s.object, s.fields ?? {});
@@ -739,6 +806,7 @@ async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, str
       const rows = await readSqliteRows(filePath, {
         table: s.table ? String(s.table) : undefined,
         query: s.query ? String(s.query) : undefined,
+        parameters: Array.isArray(s.parameters) ? s.parameters : undefined,
       });
       ctx.variables[s.outputVariable] = rows;
       return { [s.outputVariable]: `${rows.length} row(s)` };
@@ -771,7 +839,17 @@ async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, str
       const filePath = ctx.options.resolveDataPath
         ? ctx.options.resolveDataPath(connection)
         : connection;
-      const rows = await readSqliteRows(filePath, { query: String(s.query) });
+      const rows = await querySqliteDatabase(
+        filePath,
+        String(s.query),
+        Array.isArray(s.parameters) ? s.parameters : undefined,
+      );
+      if (s.assertCount !== undefined && rows.length !== Number(s.assertCount)) {
+        throw new Error(
+          `Expected the database query to return ${String(s.assertCount)} row(s) but it returned ${rows.length}. Query: ${String(s.query)}`,
+        );
+      }
+      checkAssertions(s.assert ?? [], rows[0], `the first database row (${rows.length} row(s) returned)`);
       ctx.variables[s.outputVariable] = rows;
       return { [s.outputVariable]: `${rows.length} row(s)` };
     }
@@ -947,34 +1025,12 @@ async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, str
       return undefined;
     }
     case "utility.customJs": {
+      requireParam(s, "code");
       const timeoutMs = Number(s.timeoutMs ?? 5000);
       if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) {
         throw new Error(`Custom JavaScript timeout must be between 1 and 60000 ms; got ${String(s.timeoutMs)}.`);
       }
-      const logs: string[] = [];
-      const sandbox: Record<string, unknown> = {
-        variables: { ...ctx.variables },
-        log: (...args: unknown[]) => logs.push(args.map((a) => stringify(a)).join(" ")),
-      };
-      let result: unknown;
-      try {
-        result = new Script(`"use strict"; (async () => {\n${String(s.code)}\n})()`, { filename: "custom-step.js" })
-          .runInNewContext(sandbox, { timeout: timeoutMs });
-        if (result && typeof (result as { then?: unknown }).then === "function") {
-          result = await Promise.race([
-            result as Promise<unknown>,
-            new Promise((_, reject) => setTimeout(
-              () => reject(new Error(`Custom JavaScript step timed out after ${timeoutMs} ms.`)), timeoutMs)),
-          ]);
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          /timed out/i.test(message)
-            ? `Custom JavaScript step timed out after ${timeoutMs} ms. Shorten the code or raise timeoutMs.`
-            : `Custom JavaScript step failed: ${message}`,
-        );
-      }
+      const { result, logs } = await runSandboxedJs(String(s.code), ctx.variables, timeoutMs);
       const output: Record<string, string> = {};
       if (logs.length) output.log = logs.join(" | ");
       const record = result && typeof result === "object" && !Array.isArray(result)
@@ -988,6 +1044,154 @@ async function executeLeaf(step: Step, ctx: Context): Promise<Record<string, str
         output[variable] = stringify(record[key]);
       }
       return Object.keys(output).length ? output : undefined;
+    }
+    case "api.httpCheck": {
+      requireParam(s, "url");
+      const method = String(s.method ?? "GET").toUpperCase();
+      if (method !== "GET" && method !== "HEAD") {
+        throw new Error(
+          `External API check only supports GET and HEAD (it is a read-only check); got "${method}". Use GET to check status and body.`,
+        );
+      }
+      let url: URL;
+      try {
+        url = new URL(String(s.url));
+      } catch {
+        throw new Error(`External API check URL "${String(s.url)}" is not a valid URL. Use a full address like https://example.com/health.`);
+      }
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        throw new Error(`External API check URL must start with http:// or https://; got "${String(s.url)}".`);
+      }
+      if (method === "HEAD" && (s.bodyContains !== undefined || s.bodyNotContains !== undefined)) {
+        throw new Error("A HEAD request returns no body, so bodyContains/bodyNotContains cannot be checked. Use GET for body checks.");
+      }
+      const expectedStatus = Number(s.expectedStatus ?? 200);
+      if (!Number.isInteger(expectedStatus) || expectedStatus < 100 || expectedStatus > 599) {
+        throw new Error(`Expected HTTP status must be a whole number between 100 and 599; got ${String(s.expectedStatus)}.`);
+      }
+      const timeoutMs = Number(s.timeoutMs ?? 15000);
+      if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) {
+        throw new Error(`External API check timeout must be between 1 and 120000 ms; got ${String(s.timeoutMs)}.`);
+      }
+      const fetchFn = ctx.options.fetch ?? globalThis.fetch;
+      if (!fetchFn) {
+        throw new Error("No HTTP client is available in this runtime, so the external API check cannot run. Run through the CLI or desktop app.");
+      }
+      const headers: Record<string, string> = {};
+      for (const [name, value] of Object.entries((s.headers ?? {}) as Record<string, unknown>)) {
+        headers[name] = stringify(value);
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let status: number;
+      let body = "";
+      try {
+        const response = await fetchFn(url, { method, headers, signal: controller.signal });
+        status = response.status;
+        body = method === "HEAD" ? "" : await response.text();
+      } catch (error) {
+        const timedOut = controller.signal.aborted;
+        throw new Error(
+          timedOut
+            ? `External API check timed out after ${timeoutMs} ms waiting for ${method} ${url.href}. Check the service is reachable or raise timeoutMs.`
+            : `External API check could not reach ${method} ${url.href}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+      const excerpt = body.replace(/\s+/g, " ").trim().slice(0, 200);
+      if (status !== expectedStatus) {
+        throw new Error(
+          `Expected ${method} ${url.href} to return ${expectedStatus} but it returned ${status}.` +
+            (excerpt ? ` Body starts: "${excerpt}"` : " The response body was empty."),
+        );
+      }
+      if (s.bodyContains !== undefined && !body.includes(String(s.bodyContains))) {
+        throw new Error(
+          `Expected the response from ${method} ${url.href} to contain "${String(s.bodyContains)}" but it did not.` +
+            (excerpt ? ` Body starts: "${excerpt}"` : " The response body was empty."),
+        );
+      }
+      if (s.bodyNotContains !== undefined && body.includes(String(s.bodyNotContains))) {
+        throw new Error(
+          `Expected the response from ${method} ${url.href} not to contain "${String(s.bodyNotContains)}" but it does.`,
+        );
+      }
+      const mapped = applyOutput({ status, body }, s.output, ctx, "External API check");
+      return { status: String(status), ...(mapped ?? {}) };
+    }
+    case "assert.emailReceived": {
+      requireParam(s, "source");
+      const criteria = {
+        subjectContains: s.subjectContains ? String(s.subjectContains) : undefined,
+        fromContains: s.fromContains ? String(s.fromContains) : undefined,
+        toContains: s.toContains ? String(s.toContains) : undefined,
+        bodyContains: s.bodyContains ? String(s.bodyContains) : undefined,
+      };
+      if (!Object.values(criteria).some(Boolean)) {
+        throw new Error(
+          "Email check needs at least one of subjectContains, fromContains, toContains, or bodyContains, so it checks for a specific email.",
+        );
+      }
+      const timeoutMs = Number(s.timeoutMs ?? 0);
+      if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 300000) {
+        throw new Error(`Email check timeout must be between 0 and 300000 ms; got ${String(s.timeoutMs)}.`);
+      }
+      const pollIntervalMs = Number(s.pollIntervalMs ?? 1000);
+      if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 50) {
+        throw new Error(`Email check poll interval must be at least 50 ms; got ${String(s.pollIntervalMs)}.`);
+      }
+      const sourcePath = String(s.source);
+      const emailSource =
+        ctx.options.emailSource ??
+        createFileEmailSource(
+          ctx.options.resolveDataPath ? ctx.options.resolveDataPath(sourcePath) : sourcePath,
+        );
+      const describeCriteria = Object.entries(criteria)
+        .filter(([, value]) => value)
+        .map(([name, value]) => `${name.replace("Contains", "")} contains "${value}"`)
+        .join(", ");
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        let messages;
+        try {
+          messages = await emailSource.list();
+        } catch (error) {
+          throw new Error(
+            `Email check could not read source "${sourcePath}": ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        const match = findEmail(messages, criteria);
+        if (match) {
+          const mapped = applyOutput(
+            {
+              subject: match.subject,
+              from: match.from,
+              to: match.to,
+              date: match.date ?? "",
+              body: match.body,
+            },
+            s.output,
+            ctx,
+            "Email check",
+          );
+          return { subject: match.subject, ...(mapped ?? {}) };
+        }
+        if (Date.now() >= deadline) {
+          const subjects = messages.slice(0, 5).map((m) => `"${m.subject || "(no subject)"}"`);
+          throw new Error(
+            `Expected an email where ${describeCriteria} in "${sourcePath}"` +
+              (timeoutMs > 0 ? ` within ${timeoutMs} ms` : "") +
+              `, but none of the ${messages.length} message(s) there matched.` +
+              (subjects.length
+                ? ` Subjects seen: ${subjects.join(", ")}.`
+                : " The source is empty; check the email was sent to this mailbox or folder."),
+          );
+        }
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.min(pollIntervalMs, Math.max(1, deadline - Date.now()))),
+        );
+      }
     }
     default:
       throw new Error(`Unknown step type "${s.type}". Check the step palette for supported types.`);
@@ -1196,6 +1400,8 @@ async function runLinkedTest(
   };
   const ok = await runLifecycle(linked, childCtx, `${path}.`);
   ctx.lastApiResult = childCtx.lastApiResult;
+  ctx.gateIndex = childCtx.gateIndex;
+  if (childCtx.userAborted) ctx.userAborted = true;
   if (!ok) {
     header.status = "failed";
     header.error = `${label} test "${linked.name}" failed. See its steps below.`;
@@ -1347,6 +1553,7 @@ async function runControl(step: Step, path: string, ctx: Context): Promise<StepO
       };
       const ok = await runLifecycle(called, childCtx, `${path}.`);
       ctx.lastApiResult = childCtx.lastApiResult;
+      ctx.gateIndex = childCtx.gateIndex;
       if (ok) {
         for (const [from, to] of Object.entries(outputMapping)) {
           if (!(from in childCtx.variables)) {
@@ -1356,6 +1563,13 @@ async function runControl(step: Step, path: string, ctx: Context): Promise<StepO
         }
       }
       if (childCtx.aborted) ctx.aborted = true;
+      if (childCtx.userAborted) ctx.userAborted = true;
+      // A failed called test stops the caller, like any failed step,
+      // unless this Call Test step (or the run) skips on error. Its
+      // outputs were not applied above.
+      if (!ok && !ctx.aborted && !(step.skipOnError ?? ctx.options.skipOnError ?? false)) {
+        ctx.aborted = true;
+      }
       return { ok };
     }
 
@@ -1423,6 +1637,37 @@ const CONTROL_TYPES = new Set([
   "ui.frameSwitch",
 ]);
 
+/**
+ * Consult the debug gate / breakpoints before a step executes.
+ * Returns "run" when nothing pauses this step.
+ */
+async function consultGate(
+  step: Step,
+  path: string,
+  stepId: string,
+  label: string,
+  ctx: Context,
+): Promise<DebugGateDecision> {
+  const info: DebugGateInfo = {
+    index: ctx.gateIndex++,
+    path,
+    stepId,
+    type: step.type,
+    label,
+    variables: stringVariables(ctx),
+  };
+  if (ctx.options.debugGate) return ctx.options.debugGate(info);
+  const breakpoints = ctx.options.breakpoints ?? [];
+  if (
+    ctx.options.onBreakpoint &&
+    (breakpoints.includes(path) || breakpoints.includes(stepId))
+  ) {
+    const decision = await ctx.options.onBreakpoint(info);
+    return decision === "continue" ? "run" : "abort";
+  }
+  return "run";
+}
+
 async function runStep(step: Step, path: string, ctx: Context): Promise<StepOutcome> {
   let label = describeStep(step);
   try { label = describeStep(interpolateStep(step, ctx.variables)); } catch { /* keep raw label */ }
@@ -1451,6 +1696,18 @@ async function runStep(step: Step, path: string, ctx: Context): Promise<StepOutc
     return { ok: true };
   }
 
+  const gateDecision = await consultGate(step, path, stepId, label, ctx);
+  if (gateDecision === "halt") throw new RunHaltedSignal();
+  if (gateDecision === "abort") {
+    ctx.aborted = true;
+    ctx.userAborted = true;
+    push({
+      stepId, path, type: step.type, label, status: "skipped", durationMs: 0,
+      explanation: "Skipped because the run was stopped before this step.",
+    });
+    return { ok: true };
+  }
+
   try {
     let outcome: StepOutcome = { ok: true };
     if (CONTROL_TYPES.has(step.type) && (step.type !== "ui.frameSwitch" || (step.children?.length ?? 0) > 0)) {
@@ -1459,22 +1716,49 @@ async function runStep(step: Step, path: string, ctx: Context): Promise<StepOutc
       return outcome;
     }
     const output = await executeLeaf(step, ctx);
+    // Per-step screenshot: explicit captureScreenshot on the step, or
+    // screenshotEachStep for the whole run (builder mode default).
+    // An explicitly requested screenshot that cannot be captured
+    // fails the step; a run-wide capture failure is recorded on the
+    // result without failing an otherwise passing step.
+    let screenshot: string | undefined;
+    let screenshotError: string | undefined;
+    const explicitCapture = step.captureScreenshot === true;
+    if ((explicitCapture || ctx.options.screenshotEachStep) && step.type !== "ui.screenshot") {
+      const captured = await captureStepScreenshot(ctx.drivers);
+      screenshot = captured.screenshot;
+      screenshotError = captured.screenshotError;
+      if (explicitCapture && !screenshot) {
+        throw new Error(
+          `The step passed but its requested screenshot could not be captured. ${screenshotError ?? ""}`.trim(),
+        );
+      }
+    } else if (step.type === "ui.screenshot") {
+      screenshot = output?.screenshot;
+    }
     push({
       stepId, path, type: step.type, label, status: "passed",
-      durationMs: Math.max(0, ctx.now() - started), output,
+      durationMs: Math.max(0, ctx.now() - started), output, screenshot, screenshotError,
     });
   } catch (error) {
+    if (error instanceof RunHaltedSignal) throw error;
     if (error instanceof BreakSignal) {
       push({ stepId, path, type: step.type, label, status: "passed", durationMs: Math.max(0, ctx.now() - started) });
       return { ok: true, broke: true };
     }
     const message = error instanceof Error ? error.message : String(error);
-    let screenshot: string | undefined;
-    try { screenshot = await ctx.drivers.ui.screenshot?.(); } catch { screenshot = undefined; }
+    // Failure screenshot guarantee: capture is always attempted
+    // (unless explicitly turned off), and when it is impossible the
+    // result says why instead of silently having no screenshot.
+    const captured =
+      ctx.options.screenshotOnFailure === false
+        ? {}
+        : await captureStepScreenshot(ctx.drivers);
     const result: StepResult = {
       stepId, path, type: step.type, label, status: "failed",
       durationMs: Math.max(0, ctx.now() - started),
-      error: message, explanation: explainError(step, error), screenshot,
+      error: message, explanation: explainError(step, error),
+      screenshot: captured.screenshot, screenshotError: captured.screenshotError,
     };
     push(result);
     const maySkip = step.skipOnError ?? ctx.options.skipOnError ?? false;
@@ -1482,6 +1766,7 @@ async function runStep(step: Step, path: string, ctx: Context): Promise<StepOutc
     if (ctx.options.pauseOnError) {
       const decision = ctx.options.onPause ? await ctx.options.onPause(result, stringVariables(ctx)) : "abort";
       if (decision === "continue") return { ok: false };
+      if (ctx.options.onPause) ctx.userAborted = true;
     }
     ctx.aborted = true;
     return { ok: false };
@@ -1492,21 +1777,65 @@ async function runStep(step: Step, path: string, ctx: Context): Promise<StepOutc
   return runChildren(children, path, ctx);
 }
 
-/** Execute a test case against injected drivers and build a report. */
+/**
+ * Execute a test case against injected drivers and build a report.
+ *
+ * Mode semantics (RunOptions.mode):
+ * - "run" (default): straight through; failure stops the run unless
+ *   skipOnError is set.
+ * - "builder": screenshot after every step and pause on error
+ *   (onPause decides continue/abort; without a handler the run
+ *   stops at the failure, as in run mode).
+ * - "debug": pause on error as in builder; step-by-step control
+ *   needs createDebugSession (or a debugGate), because a bare
+ *   runTestCase call has nothing driving the stepping.
+ * Explicit options always override the mode defaults.
+ */
 export async function runTestCase(
   test: TestCase,
   drivers: Drivers,
   options: RunOptions = {},
 ): Promise<RunReport> {
+  const mode: RunMode = options.mode ?? "run";
+  if (mode !== "run" && mode !== "debug" && mode !== "builder") {
+    throw new Error(
+      `Unknown run mode "${String(options.mode)}". Use "run", "debug", or "builder".`,
+    );
+  }
+  if (
+    options.breakpoints !== undefined &&
+    (!Array.isArray(options.breakpoints) ||
+      options.breakpoints.some((b) => typeof b !== "string" || !b.trim()))
+  ) {
+    throw new Error("Breakpoints must be a list of step paths or step ids, for example [\"2.1\", \"save-step\"].");
+  }
+  if (options.breakpoints?.length && !options.debugGate && !options.onBreakpoint) {
+    throw new Error(
+      "Breakpoints are set but nothing can pause the run: pass onBreakpoint, or drive the run with createDebugSession. " +
+        "Breakpoints are never silently ignored.",
+    );
+  }
+  const effectiveOptions: RunOptions = {
+    ...options,
+    mode,
+    pauseOnError: options.pauseOnError ?? mode !== "run",
+    screenshotEachStep: options.screenshotEachStep ?? mode === "builder",
+  };
   const now = options.now ?? (() => Date.now());
   const startedMs = now();
   const ctx: Context = {
-    drivers, options,
+    drivers, options: effectiveOptions,
     variables: { ...(test.variables ?? {}), ...(options.initialVariables ?? {}) },
-    results: [], now, aborted: false, depth: 0,
+    results: [], now, aborted: false, userAborted: false, gateIndex: 0, depth: 0,
     callStack: [test.name],
   };
-  await runLifecycle(test, ctx, "");
+  let halted = false;
+  try {
+    await runLifecycle(test, ctx, "");
+  } catch (error) {
+    if (error instanceof RunHaltedSignal) halted = true;
+    else throw error;
+  }
   const finishedMs = now();
   const summary = {
     total: ctx.results.length,
@@ -1514,14 +1843,18 @@ export async function runTestCase(
     failed: ctx.results.filter((r) => r.status === "failed").length,
     skipped: ctx.results.filter((r) => r.status === "skipped").length,
   };
+  const aborted = ctx.userAborted || halted;
   return {
     testName: test.name,
-    status: summary.failed > 0 ? "failed" : "passed",
+    status: summary.failed > 0 || aborted ? "failed" : "passed",
     startedAt: new Date(startedMs).toISOString(),
     finishedAt: new Date(finishedMs).toISOString(),
     durationMs: Math.max(0, finishedMs - startedMs),
     results: ctx.results, summary,
     variables: stringVariables(ctx),
+    connection: options.connectionName ?? test.connection,
+    mode,
+    ...(aborted ? { aborted: true } : {}),
   };
 }
 
@@ -1550,13 +1883,15 @@ export function reportToHtml(reports: RunReport | RunReport[]): string {
     const rows = report.results.map((r) => {
       const shot = r.screenshot
         ? `<div><a href="${htmlEscape(r.screenshot)}">Screenshot</a></div>`
-        : "";
+        : r.screenshotError
+          ? `<div>${htmlEscape(r.screenshotError)}</div>`
+          : "";
       const detail = r.explanation ? `<div>${htmlEscape(r.explanation)}</div>` : "";
       return `<tr class="${r.status}"><td>${htmlEscape(r.path)}</td><td>${htmlEscape(r.label)}${detail}${shot}</td><td>${htmlEscape(r.type)}</td><td>${r.status}</td><td>${r.durationMs} ms</td></tr>`;
     }).join("\n");
     const title = list.length > 1 ? `${report.testName} — iteration ${index + 1}` : report.testName;
     return `<section><h2>${htmlEscape(title)}</h2>
-<p>Status: <strong class="${report.status}">${report.status}</strong> · ${report.summary.passed} passed, ${report.summary.failed} failed, ${report.summary.skipped} skipped · ${report.durationMs} ms · ${htmlEscape(report.startedAt)}</p>
+<p>Status: <strong class="${report.status}">${report.status}</strong>${report.aborted ? " (stopped before finishing)" : ""} · ${report.summary.passed} passed, ${report.summary.failed} failed, ${report.summary.skipped} skipped · ${report.durationMs} ms · ${htmlEscape(report.startedAt)}${report.connection ? ` · Connection: ${htmlEscape(report.connection)}` : ""}${report.mode ? ` · Mode: ${report.mode}` : ""}</p>
 <table><thead><tr><th>Step</th><th>What happened</th><th>Type</th><th>Status</th><th>Time</th></tr></thead><tbody>${rows}</tbody></table></section>`;
   }).join("\n");
   const name = list[0]?.testName ?? "OrgSaathi run";

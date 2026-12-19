@@ -627,6 +627,464 @@ test('per-type editor forms: SOQL, field rows, number, checkbox, cases, wait', {
   await clickAndExpect('Save all authoring', clickText('Save'), 'Saved');
 });
 
+/* ---- Wave 1B: palette completeness, drag-and-drop, grouping ---- */
+
+async function fastWait(fn, what, timeoutMs = 15000) {
+  const start = Date.now();
+  for (;;) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch { /* retry */ }
+    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${what}`);
+    await wait(60);
+  }
+}
+
+test('all palette step types: add, editor params, edit a field, delete', { skip }, async () => {
+  const { pathToFileURL } = require('node:url');
+  const palettePath = path.join(DESKTOP, '..', '..', 'packages', 'palette', 'dist', 'src', 'index.js');
+  const { STEP_TYPES } = await import(pathToFileURL(palettePath).href);
+  assert.ok(STEP_TYPES.length >= 102, `palette catalogue holds ${STEP_TYPES.length} step types`);
+  assert.equal(new Set(STEP_TYPES.map((t) => t.id)).size, STEP_TYPES.length, 'palette step type ids are unique');
+
+  const rowsBefore = await cdp.eval(`document.querySelectorAll('.step-row').length`);
+  let edited = 0;
+  for (const definition of STEP_TYPES) {
+    // Open the palette and click this type's tile (by stable id, since
+    // some labels repeat across categories).
+    await cdp.eval(`(() => {
+      const btn = [...document.querySelectorAll('button')]
+        .find(e => (e.innerText || '').trim() === 'Palette');
+      btn.click();
+      return true;
+    })()`);
+    await fastWait(
+      () => cdp.eval(`Boolean(document.querySelector('.palette-tile[data-step-type="${definition.id}"]'))`),
+      `palette tile ${definition.id}`,
+    );
+    await cdp.eval(`document.querySelector('.palette-tile[data-step-type="${definition.id}"]').click()`);
+    await fastWait(
+      () => cdp.eval(`document.querySelector('.step-editor')?.dataset.stepType === ${JSON.stringify(definition.id)}`),
+      `editor for ${definition.id}`,
+    );
+
+    // Every palette parameter must render a control or a labelled
+    // section in the editor form.
+    const missing = await cdp.eval(`(() => {
+      const editor = document.querySelector('.editor-card');
+      // Field labels are CSS-capitalized, so compare case-insensitively.
+      const text = editor.innerText.toLowerCase();
+      return ${JSON.stringify(definition.parameters.map((p) => p.name))}
+        .filter(name => !editor.querySelector('[aria-label="' + name + '"]')
+          && !text.includes(name.toLowerCase()));
+    })()`);
+    assert.deepEqual(missing, [], `${definition.id}: editor is missing parameters ${missing}`);
+
+    // Edit one field where the type has a scalar parameter; otherwise
+    // exercise its row/child add button, or rename the step.
+    const scalar = definition.parameters.find(
+      (p) => ['string', 'value', 'number', 'boolean'].includes(p.type),
+    );
+    if (scalar) {
+      const probe = await cdp.eval(`(() => {
+        const el = document.querySelector('.editor-card [aria-label=${JSON.stringify(scalar.name)}]');
+        if (!el) return { error: 'control not found' };
+        if (el.type === 'checkbox') {
+          const before = el.checked;
+          el.click();
+          return { before, after: el.checked };
+        }
+        if (el.tagName === 'SELECT') {
+          const before = el.value;
+          const option = [...el.options].find(o => o.value && o.value !== before);
+          if (!option) return { before, after: before, note: 'no other option' };
+          Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')
+            .set.call(el, option.value);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return { before, after: el.value };
+        }
+        const before = el.value;
+        el.focus();
+        el.select();
+        document.execCommand('insertText', false,
+          ${JSON.stringify(scalar.type === 'number' ? '7' : 'Probe123')});
+        return { before, after: el.value };
+      })()`);
+      assert.equal(probe.error, undefined, `${definition.id}.${scalar.name}: ${probe.error}`);
+      assert.notEqual(
+        String(probe.after), String(probe.before),
+        `${definition.id}.${scalar.name}: edit did not change the field (${JSON.stringify(probe)})`,
+      );
+      edited += 1;
+    } else {
+      const acted = await cdp.eval(`(() => {
+        const editor = document.querySelector('.editor-card');
+        const addBtn = [...editor.querySelectorAll('button')]
+          .find(b => /^Add (.* row|request|case|comment as child step)$/.test(b.innerText.trim()));
+        if (addBtn) { addBtn.click(); return 'added-row'; }
+        const nameInput = editor.querySelector('[aria-label="Step name"]');
+        nameInput.focus();
+        nameInput.select();
+        document.execCommand('insertText', false, ${JSON.stringify(`Probe ${definition.id}`)});
+        return 'renamed';
+      })()`);
+      assert.ok(['added-row', 'renamed'].includes(acted), `${definition.id}: fallback edit`);
+      await wait(200);
+      edited += 1;
+    }
+
+    // Delete the step again through the checklist toolbar.
+    const stepId = await cdp.eval(
+      `document.querySelector('.step-row.selected')?.dataset.stepId`,
+    );
+    assert.ok(stepId, `${definition.id}: added step is selected`);
+    await cdp.eval(`(() => {
+      const btn = [...document.querySelectorAll('.checklist-toolbar button')]
+        .find(e => (e.innerText || '').trim() === 'Delete');
+      btn.click();
+      return true;
+    })()`);
+    await fastWait(
+      () => cdp.eval(`!document.querySelector('.step-row[data-step-id="${stepId}"]')`),
+      `delete ${definition.id}`,
+    );
+  }
+  assert.equal(edited, STEP_TYPES.length, 'every step type had a field edited');
+  const rowsAfter = await cdp.eval(`document.querySelectorAll('.step-row').length`);
+  assert.equal(rowsAfter, rowsBefore, 'checklist back to its previous size');
+});
+
+test('palette drag-and-drop onto the checklist with drop indicator', { skip }, async () => {
+  const dragOnto = async (typeId, rowSelector, where) => {
+    // Keep one DataTransfer across the phases, as a real drag does,
+    // and let React render the drop indicator between events.
+    await cdp.eval(`(() => {
+      const tile = document.querySelector('.palette-tile[data-step-type="${typeId}"]');
+      window.__smokeDrag = new DataTransfer();
+      tile.dispatchEvent(new DragEvent('dragstart', {
+        bubbles: true, dataTransfer: window.__smokeDrag,
+      }));
+      return true;
+    })()`);
+    await cdp.eval(`(() => {
+      const row = document.querySelector(${JSON.stringify(rowSelector)});
+      const rect = row.getBoundingClientRect();
+      const clientY = ${JSON.stringify(where)} === 'before' ? rect.top + 1 : rect.bottom - 1;
+      row.dispatchEvent(new DragEvent('dragover', {
+        bubbles: true, cancelable: true, dataTransfer: window.__smokeDrag, clientY,
+      }));
+      return true;
+    })()`);
+    await fastWait(
+      () => cdp.eval(`document.querySelector(${JSON.stringify(rowSelector)}).className.includes('drop-')`),
+      'drop indicator render',
+    );
+    const indicator = await cdp.eval(
+      `document.querySelector(${JSON.stringify(rowSelector)}).className`,
+    );
+    await cdp.eval(`(() => {
+      const row = document.querySelector(${JSON.stringify(rowSelector)});
+      const rect = row.getBoundingClientRect();
+      const clientY = ${JSON.stringify(where)} === 'before' ? rect.top + 1 : rect.bottom - 1;
+      row.dispatchEvent(new DragEvent('drop', {
+        bubbles: true, cancelable: true, dataTransfer: window.__smokeDrag, clientY,
+      }));
+      return true;
+    })()`);
+    return indicator;
+  };
+
+  await clickAndExpect('Palette for drag', clickText('Palette'), 'Step Palette');
+  const firstRowId = await cdp.eval(
+    `document.querySelector('.step-row').dataset.stepId`,
+  );
+  const indicator = await dragOnto('ui.click', '.step-row', 'before');
+  assert.match(indicator, /drop-before/, 'drop indicator shows before the target row');
+  await fastWait(async () => (await bodyHas('Added step before')) || null, 'drop notice');
+  const order = await cdp.eval(
+    `[...document.querySelectorAll('.step-row')].slice(0, 2).map(r => r.dataset.stepType)`,
+  );
+  assert.equal(order[0], 'ui.click', 'dropped step inserted before the first row');
+  const droppedId = await cdp.eval(
+    `document.querySelector('.step-row.selected').dataset.stepId`,
+  );
+  assert.notEqual(droppedId, firstRowId);
+
+  // Drop onto the checklist panel itself appends at the end; the
+  // palette stays open for another drag.
+  const appended = await cdp.eval(`(() => {
+    const tile = document.querySelector('.palette-tile[data-step-type="utility.comment"]');
+    const panel = document.querySelector('.checklist');
+    if (!tile || !panel) return 'NOT_FOUND';
+    const dt = new DataTransfer();
+    tile.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+    panel.dispatchEvent(new DragEvent('dragover', {
+      bubbles: true, cancelable: true, dataTransfer: dt,
+    }));
+    panel.dispatchEvent(new DragEvent('drop', {
+      bubbles: true, cancelable: true, dataTransfer: dt,
+    }));
+    return 'DROPPED';
+  })()`);
+  assert.equal(appended, 'DROPPED');
+  await fastWait(async () => (await bodyHas('Added step at the end')) || null, 'append notice');
+  const lastType = await cdp.eval(`(() => {
+    const rows = [...document.querySelectorAll('.step-row')];
+    return rows[rows.length - 1].dataset.stepType;
+  })()`);
+  assert.equal(lastType, 'utility.comment', 'panel drop appends at the end');
+  await cdp.eval(clickLabel('Close palette'));
+  await wait(400);
+
+  // Clean up both dropped steps.
+  for (const id of [droppedId]) {
+    await cdp.eval(`document.querySelector('.step-row[data-step-id="${id}"]').click()`);
+    await wait(300);
+    await clickAndExpect('Delete dropped', clickText('Delete'), 'Deleted step');
+  }
+  await cdp.eval(`(() => {
+    const rows = [...document.querySelectorAll('.step-row')];
+    rows[rows.length - 1].click();
+    return true;
+  })()`);
+  await wait(300);
+  await clickAndExpect('Delete appended', clickText('Delete'), 'Deleted step');
+});
+
+test('group authoring: select steps, group, rename group, ungroup', { skip }, async () => {
+  // Group starts disabled with the reason in its tooltip.
+  const groupState = () => cdp.eval(`(() => {
+    const btn = [...document.querySelectorAll('.checklist-toolbar button')]
+      .find(e => (e.innerText || '').trim().startsWith('Group'));
+    return btn ? { disabled: btn.disabled, title: btn.title, text: btn.innerText.trim() } : null;
+  })()`);
+  assert.equal((await groupState()).disabled, true, 'Group disabled with nothing selected');
+  assert.match((await groupState()).title, /at least two steps/);
+
+  // Two fresh comment steps at the same level.
+  await clickAndExpect('Add comment one', clickText('Add comment'), 'Comment step added');
+  const firstId = await cdp.eval(`document.querySelector('.step-row.selected').dataset.stepId`);
+  await clickAndExpect('Add comment two', clickText('Add comment'), 'Comment step added');
+  const secondId = await cdp.eval(`document.querySelector('.step-row.selected').dataset.stepId`);
+  assert.notEqual(firstId, secondId);
+
+  await cdp.eval(`document.querySelector('[data-group-check="${firstId}"]').click()`);
+  await wait(300);
+  assert.equal((await groupState()).disabled, true, 'Group still disabled with one step');
+  await cdp.eval(`document.querySelector('[data-group-check="${secondId}"]').click()`);
+  await wait(300);
+  const ready = await groupState();
+  assert.equal(ready.disabled, false, 'Group enabled with two steps');
+  assert.match(ready.text, /Group \(2\)/);
+
+  await clickAndExpect('Group button', clickText('Group (2)'), 'Group Name');
+  await cdp.eval(`(() => {
+    const input = document.querySelector('.name-dialog input');
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(input, 'Smoke group');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return input.value;
+  })()`);
+  await clickAndExpect('Group submit', clickText('Group steps'), 'Grouped 2 steps into "Smoke group"');
+  const groupRow = await cdp.eval(`(() => {
+    const row = document.querySelector('.step-row[data-step-type="control.group"]');
+    return row ? { id: row.dataset.stepId, label: row.innerText } : null;
+  })()`);
+  assert.ok(groupRow, 'group row in checklist');
+  assert.match(groupRow.label, /Smoke group/);
+  assert.equal(
+    await cdp.eval(`Boolean(document.querySelector('.step-row[data-step-id="${firstId}"]'))`),
+    true,
+    'grouped children still in the checklist',
+  );
+
+  // Rename the group through its editor form.
+  await setByAria('groupName', 'Renamed group');
+  assert.equal(
+    (await stepLabels()).some((label) => label.includes('Renamed group')),
+    true,
+    'group label follows groupName',
+  );
+
+  // Ungroup puts the children back and removes the group row.
+  await clickAndExpect('Ungroup button', clickText('Ungroup'), 'Ungrouped "Renamed group"');
+  assert.equal(
+    await cdp.eval(`Boolean(document.querySelector('.step-row[data-step-type="control.group"]'))`),
+    false,
+    'group row gone after ungroup',
+  );
+  for (const id of [firstId, secondId]) {
+    await cdp.eval(`document.querySelector('.step-row[data-step-id="${id}"]').click()`);
+    await wait(300);
+    await clickAndExpect('Delete grouped comment', clickText('Delete'), 'Deleted step');
+  }
+});
+
+test('data factory panel: validation, generate and cleanup messages', { skip }, async () => {
+  await clickAndExpect('Data Factory tab', clickText('Data Factory'), 'Generate records');
+  assert.equal(await bodyHas('Generated records'), true);
+  await setByAria('Data factory count', '0');
+  await clickAndExpect('Generate bad count', clickText('Generate records'),
+    'Count must be a whole number between 1 and 200');
+  await setByAria('Data factory count', '2');
+  await setByAria('Data factory object', '');
+  await clickAndExpect('Generate bad object', clickText('Generate records'),
+    'Object is required');
+  await setByAria('Data factory object', 'Lead');
+  await cdp.eval(clickText('Generate records'));
+  await fastWait(
+    () => cdp.eval(`(() => {
+      const msg = document.querySelector('.data-factory-panel .panel-message');
+      return msg && msg.innerText.trim().length > 0 ? msg.innerText : null;
+    })()`),
+    'generate result or error message',
+  );
+  const generateMessage = await cdp.eval(
+    `document.querySelector('.data-factory-panel .panel-message').innerText`,
+  );
+  assert.match(
+    generateMessage,
+    /Generated \d+|Connect an org first|No Salesforce org is connected/,
+    'generate shows a real result or a plain error, never silence',
+  );
+  await cdp.eval(clickText('Clean up tagged records'));
+  await fastWait(
+    () => cdp.eval(`(() => {
+      const msg = document.querySelector('.data-factory-panel .panel-message');
+      return msg && /Cleaned up|No Salesforce org is connected/.test(msg.innerText)
+        ? msg.innerText : null;
+    })()`),
+    'cleanup result or error message',
+  );
+  await clickAndExpect('Back to Step Settings df', clickText('Step Settings'), 'Smoke Lead Test');
+});
+
+test('settings panels: admin guards, Jira config, audit log', { skip }, async () => {
+  await clickAndExpect('Settings rail panels', clickText('Settings'), 'Admin Guards');
+  assert.equal(await bodyHas('Jira Base URL'), true);
+  assert.equal(await bodyHas('Audit Log'), true);
+
+  // Admin guards: invalid org URL is rejected in plain words.
+  await clickAndExpect('Add allowed org', clickText('Add allowed org'), 'Allowed Orgs');
+  await setByAria('Allowed org 1', 'notaurl');
+  await clickAndExpect('Save bad guards', clickText('Save admin guards'),
+    'is not a valid org instance URL');
+  await setByAria('Allowed org 1', 'https://smoke.my.salesforce.com');
+  const prodGuardBefore = await cdp.eval(
+    `document.querySelector('[aria-label="Production guard"]').checked`,
+  );
+  await cdp.eval(`document.querySelector('[aria-label="Production guard"]').click()`);
+  await wait(300);
+  assert.notEqual(
+    await cdp.eval(`document.querySelector('[aria-label="Production guard"]').checked`),
+    prodGuardBefore,
+    'prod guard toggle flips',
+  );
+  await cdp.eval(`document.querySelector('[aria-label="Production guard"]').click()`);
+  await cdp.eval(clickText('Save admin guards'));
+  await fastWait(
+    () => cdp.eval(`(() => {
+      const msg = document.querySelector('.admin-guards-panel .panel-message');
+      return msg && msg.innerText.trim().length > 0 ? msg.innerText : null;
+    })()`),
+    'admin guards save message',
+  );
+  assert.match(
+    await cdp.eval(`document.querySelector('.admin-guards-panel .panel-message').innerText`),
+    /Admin guards saved/,
+  );
+
+  // Jira: validation first, then a real save/test message.
+  await clickAndExpect('Save empty Jira', clickText('Save Jira configuration'),
+    'Jira base URL is required');
+  await setByAria('Jira base URL', 'https://smoke-team.atlassian.net');
+  await setByAria('Jira account email', 'qa@example.com');
+  await setByAria('Jira project key', 'QA');
+  await setByAria('Jira API token', 'smoke-token');
+  await cdp.eval(clickText('Test Jira connection'));
+  await fastWait(
+    () => cdp.eval(`(() => {
+      const msg = document.querySelector('.jira-config-panel .panel-message');
+      return msg && msg.innerText.trim().length > 0 ? msg.innerText : null;
+    })()`),
+    'Jira test message',
+  );
+  assert.match(
+    await cdp.eval(`document.querySelector('.jira-config-panel .panel-message').innerText`),
+    /Connected to Jira|Could not reach Jira|Jira request failed/,
+  );
+  await cdp.eval(clickText('Save Jira configuration'));
+  await fastWait(
+    () => cdp.eval(`(() => {
+      const msg = document.querySelector('.jira-config-panel .panel-message');
+      return msg && /Jira configuration saved|Secure storage is unavailable/.test(msg.innerText)
+        ? msg.innerText : null;
+    })()`),
+    'Jira save message',
+  );
+
+  // Audit log: refresh produces entries, an empty state, or the
+  // plain not-wired error; the filter input accepts text.
+  await cdp.eval(clickText('Refresh audit log'));
+  await fastWait(
+    () => cdp.eval(`(() => {
+      const panel = document.querySelector('.audit-log-panel');
+      const msg = panel.querySelector('.panel-message');
+      return (msg && msg.innerText.trim().length > 0) ||
+        panel.innerText.includes('No audit entries yet') ? true : null;
+    })()`),
+    'audit log message',
+  );
+  await setByAria('Filter audit log', 'run');
+  assert.equal(await ariaValue('Filter audit log'), 'run');
+  await clickAndExpect('Back to Tests panels', clickText('Tests'), 'All Tests');
+});
+
+test('Add & Do and Run step state logic without a capture or org', { skip }, async () => {
+  const runStep = await cdp.eval(`(() => {
+    const btn = [...document.querySelectorAll('.checklist-toolbar button')]
+      .find(e => (e.innerText || '').trim() === 'Run step');
+    return btn ? { disabled: btn.disabled, title: btn.title } : null;
+  })()`);
+  assert.ok(runStep, 'Run step button exists in the checklist toolbar');
+  assert.equal(runStep.disabled, true, 'Run step disabled without a connected org');
+  assert.match(runStep.title, /Connect an org first/);
+
+  await cdp.eval(`window.location.search = '?builder=1'`);
+  await waitFor(async () => (await bodyHas('Add & Do')) || null, 'Step Builder', 20000);
+  const buttons = await cdp.eval(`(() => {
+    const byText = (t) => [...document.querySelectorAll('.builder-foot button')]
+      .find(e => (e.innerText || '').trim() === t);
+    const add = byText('Add');
+    const addAndDo = byText('Add & Do');
+    return {
+      add: add ? { disabled: add.disabled, title: add.title } : null,
+      addAndDo: addAndDo ? { disabled: addAndDo.disabled, title: addAndDo.title } : null,
+    };
+  })()`);
+  assert.ok(buttons.addAndDo, 'Add & Do button exists');
+  assert.equal(buttons.addAndDo.disabled, true, 'Add & Do disabled without a capture');
+  assert.match(buttons.addAndDo.title, /Capture a field first/);
+  assert.equal(buttons.add.disabled, true, 'Add disabled without a capture');
+  assert.match(buttons.add.title, /Capture a field first/);
+
+  await cdp.eval(`window.location.search = ''`);
+  // Wait for the reloaded Studio shell (rail + tree), not just any
+  // matching text from the pre-reload DOM.
+  await fastWait(
+    () => cdp.eval(`(() => {
+      const rail = [...document.querySelectorAll('.rail-item')]
+        .some(e => (e.innerText || '').trim() === 'Settings');
+      return rail && document.body.innerText.includes('All Tests') ? true : null;
+    })()`),
+    'back to Studio after reload',
+    30000,
+  );
+  await wait(800);
+});
+
 test('environment profiles: create with variables, validation, active, delete', { skip }, async () => {
   await clickAndExpect('Settings rail profiles', clickText('Settings'), 'Environment Profiles');
   await clickAndExpect('New profile', clickText('New profile'), 'Profile Name');
@@ -745,6 +1203,124 @@ test('Settings: runner concurrency, retry, screenshot-every-step persist in proj
   await clickAndExpect('Back to Tests settings', clickText('Tests'), 'All Tests');
 });
 
+
+test('run mode selector, debug controls, breakpoint toggle, multi-org state logic', { skip }, async () => {
+  await clickAndExpect('Back to Tests run mode', clickText('Tests'), 'Run across connections');
+  const clickMode = async (label) => {
+    const clicked = await cdp.eval(`(() => {
+      const b = [...document.querySelectorAll('.run-mode-selector button')]
+        .find(e => (e.innerText || '').trim() === ${JSON.stringify('LABEL')});
+      if (!b) return 'NOT_FOUND'; b.click(); return 'CLICKED';
+    })()`.replace('LABEL', label));
+    assert.equal(clicked, 'CLICKED', `mode ${label} not found`);
+    await wait(400);
+  };
+  // Debug mode: header start label + hint change; controls disabled
+  // with a meaningful tooltip until a session exists.
+  await clickMode('Debug');
+  assert.equal(await bodyHas('Start debug'), true, 'header offers Start debug');
+  assert.equal(await bodyHas('Pause before each step'), true, 'debug hint shown');
+  assert.equal(await bodyHas('No debug session yet'), true);
+  const debugStates = await cdp.eval(`(() => {
+    const byText = (t) => [...document.querySelectorAll('.debug-controls button')]
+      .find(e => (e.innerText || '').trim() === t);
+    return ['Step back', 'Step forward', 'Pause', 'Resume', 'Abort'].map((t) => {
+      const b = byText(t);
+      return b ? { t, disabled: b.disabled, title: b.title } : { t, missing: true };
+    });
+  })()`);
+  for (const entry of debugStates) {
+    assert.equal(entry.disabled, true, `${entry.t} disabled without a session`);
+    assert.match(entry.title, /Start a Debug or Builder session first/, `${entry.t} tooltip`);
+  }
+  // Builder mode, then back to Run.
+  await clickMode('Builder');
+  assert.equal(await bodyHas('Start builder'), true, 'header offers Start builder');
+  assert.equal(await bodyHas('screenshot after every step'), true, 'builder hint shown');
+  await clickMode('Run');
+  assert.equal(await bodyHas('Run test'), true, 'header back to Run test');
+
+  // Breakpoint toggle on the selected step (Step Settings checkbox).
+  // Reopen the test from the tree first: earlier tests may leave the
+  // welcome screen up with no test open in the editor.
+  await clickAndExpect('Reopen smoke test breakpoint', clickText('Smoke Lead Test'), 'Step Settings');
+  await clickAndExpect('Step Settings tab breakpoint', clickText('Step Settings'), 'Breakpoint');
+  const breakpoint = await cdp.eval(`(() => {
+    const box = document.querySelector('[aria-label="Breakpoint"]');
+    if (!box) return null;
+    const before = box.checked;
+    box.click();
+    return { before, after: box.checked, title: box.title };
+  })()`);
+  assert.ok(breakpoint, 'breakpoint checkbox present in Step Settings');
+  assert.equal(breakpoint.after, !breakpoint.before, 'breakpoint toggles');
+  assert.match(breakpoint.title, /Pause a Debug\/Builder session/);
+  await cdp.eval(`document.querySelector('[aria-label="Breakpoint"]').click()`);
+  await wait(300);
+
+  // Multi-org: no personas in smoke, button disabled with the reason.
+  assert.equal(await bodyHas('No personas yet'), true, 'multi-org empty state');
+  const multi = await cdp.eval(`(() => {
+    const b = [...document.querySelectorAll('.multi-org button')]
+      .find(e => (e.innerText || '').trim() === 'Run across connections');
+    return b ? { disabled: b.disabled, title: b.title } : null;
+  })()`);
+  assert.equal(multi.disabled, true, 'Run across connections disabled without personas');
+  assert.match(multi.title, /at least two signed-in personas/);
+});
+
+test('Executions: Export PDF report button and screenshotError on a failure without a thumbnail', { skip }, async () => {
+  // Write a finished-run record into this temp project's run history
+  // (the same file the Runner writes), then reload so Executions
+  // reads it through the normal history IPC.
+  const workspace = await cdp.eval(`window.orgsaathi.workspaceState().then(r => r.ok ? r.value : null)`);
+  assert.ok(workspace && workspace.open, 'project open for history fixture');
+  const runsDir = path.join(workspace.open.path, '.orgsaathi', 'runs');
+  fs.mkdirSync(runsDir, { recursive: true });
+  const now = new Date().toISOString();
+  fs.writeFileSync(path.join(runsDir, 'run-history.json'), JSON.stringify([{
+    id: 'smoke-run-1',
+    testName: 'Smoke Lead Test',
+    status: 'failed',
+    startedAt: now,
+    finishedAt: now,
+    durationMs: 1200,
+    summary: { total: 1, passed: 0, failed: 1, skipped: 0 },
+    results: [{
+      stepId: 'step-1', path: '1', type: 'ui.click', label: 'Click Save',
+      status: 'failed', durationMs: 1200,
+      error: 'Save button was not found.',
+      screenshotError: 'the org window was already closed',
+    }],
+  }]));
+  await cdp.eval(`window.location.search = ''`);
+  await waitFor(async () => (await bodyHas('All Tests')) || null, 'Studio after reload', 20000);
+  await clickAndExpect('Executions rail PDF', clickText('Executions'), 'Run history');
+  await waitFor(async () => (await bodyHas('Export PDF report')) || null,
+    'Export PDF report button', 20000);
+  assert.equal(await bodyHas('Export HTML report'), true, 'HTML export still offered');
+  assert.equal(
+    await bodyHas('No screenshot: the org window was already closed'),
+    true,
+    'screenshotError shown for the failure without a thumbnail',
+  );
+  const pdfButton = await cdp.eval(`(() => {
+    const b = [...document.querySelectorAll('button')]
+      .find(e => (e.innerText || '').trim() === 'Export PDF report');
+    return b ? { disabled: b.disabled, title: b.title } : null;
+  })()`);
+  assert.equal(pdfButton.disabled, false, 'Export PDF report enabled for a history run');
+  assert.match(pdfButton.title, /PDF/);
+  // The button calls runnerExportPdfReport, which opens a native
+  // save dialog; drive the same IPC with an unknown run id to prove
+  // the channel answers with a meaningful error instead of hanging.
+  const missing = await cdp.eval(`window.orgsaathi.runnerExportPdfReport('no-such-run')`);
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /no longer in the history/);
+  await cdp.eval(`window.location.search = ''`);
+  await waitFor(async () => (await bodyHas('All Tests')) || null, 'back to Studio', 20000);
+});
+
 test('Step Builder: Save field to Page Object disabled without a draft; IPC save writes the file', { skip }, async () => {
   // Open the draft panel without a capture (builder query), as a fresh
   // Step Builder open looks before the first right-click capture.
@@ -810,9 +1386,70 @@ test('Step Builder target is Lightning home, not Leads', { skip: false }, () => 
   assert.doesNotMatch(app, /openCaptureOrg\('\/lightning\/o\/Lead/);
 });
 
+test('Add & Do runs one step through runner IPC, never fakes a pass', { skip: false }, () => {
+  const app = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'App.tsx'), 'utf8');
+  // One-step test case over the same runner:start IPC as a full run,
+  // wrapped in its screen context, status taken from the run record.
+  assert.match(app, /single step/);
+  assert.match(app, /runnerStart\(\{\s*testCase: singleStepCase/);
+  assert.match(app, /Add & Do passed/);
+  assert.match(app, /Add & Do failed/);
+  assert.match(app, /Step added but not run: no Salesforce org is connected/);
+  assert.doesNotMatch(app, /onAdd\(value, true/, 'no fake passed flag');
+  assert.doesNotMatch(app, /mark it done/, 'Add & Do must run, not just mark done');
+});
+
+test('palette drag-and-drop and group authoring are wired in the renderer', { skip: false }, () => {
+  const app = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'App.tsx'), 'utf8');
+  assert.match(app, /text\/orgsaathi-step-type/);
+  assert.match(app, /draggable/);
+  assert.match(app, /drop-before|DropTarget/);
+  assert.match(app, /groupSteps\(steps, validCheckedIds, name\)/);
+  assert.match(app, /ungroupStep\(steps, selected\.id\)/);
+  const authoring = fs.readFileSync(
+    path.join(DESKTOP, 'src', 'renderer', 'authoring.ts'), 'utf8',
+  );
+  assert.match(authoring, /export function groupSteps/);
+  assert.match(authoring, /export function ungroupStep/);
+  assert.match(authoring, /not all at the same checklist level|same parent/);
+});
+
 test('no dummy data in normal launch paths', { skip: false }, () => {
   const data = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'data.ts'), 'utf8');
   assert.doesNotMatch(data, /demoInitialSteps|demoTestCase|demoConnections|leadMetadata/);
   const app = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'App.tsx'), 'utf8');
   assert.doesNotMatch(app, /bundled demo metadata/);
+});
+
+test('wave 3 wiring: debug/builder, multi-org, PDF export, draft mapping, palette defaults', { skip: false }, () => {
+  const app = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'App.tsx'), 'utf8');
+  assert.match(app, /debugStart\(/);
+  assert.match(app, /builderStart\(/);
+  assert.match(app, /debugStepForward\(sessionId\)/);
+  assert.match(app, /debugStepBack\(sessionId\)/);
+  assert.match(app, /debugPause\(sessionId\)/);
+  assert.match(app, /debugResume\(sessionId\)/);
+  assert.match(app, /debugAbort\(sessionId\)/);
+  assert.match(app, /onDebugState\(/);
+  assert.match(app, /runnerRunAcrossConnections\(/);
+  assert.match(app, /runnerExportPdfReport\(runId\)/);
+  const panel = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'RunModePanel.tsx'), 'utf8');
+  assert.match(panel, /Run across connections/);
+  assert.match(panel, /Step forward/);
+  assert.match(panel, /pauseReason/);
+  assert.match(panel, /currentStep/);
+  const executions = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'ExecutionsView.tsx'), 'utf8');
+  assert.match(executions, /Export PDF report/);
+  assert.match(executions, /screenshotError/);
+  const data = fs.readFileSync(path.join(DESKTOP, 'src', 'renderer', 'data.ts'), 'utf8');
+  assert.match(data, /step\.type === 'ui\.selectTab'/);
+  assert.match(data, /step\.type === 'ui\.tableRowAssert'/);
+  assert.match(data, /rowText: step\.rowText/);
+  assert.match(data, /https:\/\/example\.com\/health/);
+  assert.match(data, /subjectContains = 'Welcome'/);
+  assert.doesNotMatch(
+    data,
+    /Convert a captured draft step into a checklist step\. \*\/\nexport type CaptureInteraction/,
+    'stale duplicate comment removed',
+  );
 });

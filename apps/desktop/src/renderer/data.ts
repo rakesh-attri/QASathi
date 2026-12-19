@@ -86,6 +86,44 @@ const PARAM_DEFAULTS: Record<string, unknown> = {
   maxIterations: 10,
   children: [],
   cases: [{ value: 'New', children: [] }],
+  // Every required palette parameter needs a starter value of the
+  // right type, so a freshly added step never saves a blank string
+  // where a number/list belongs or fails validation untouched.
+  relatedList: 'Contacts',
+  action: 'New',
+  rowText: 'Acme',
+  listView: 'Recently Viewed',
+  sourceLabel: 'Source',
+  targetLabel: 'Target',
+  frame: 'Main',
+  key: 'Enter',
+  appName: 'Sales',
+  externalIdField: 'External_Id__c',
+  operation: 'uppercase',
+  pattern: '.*',
+  notEquals: 'Old',
+  durationMs: 1000,
+  times: 3,
+  values: ['New'],
+  deployId: '',
+  expectedStatus: 'Succeeded',
+  screenshotName: 'Step screenshot',
+  length: 8,
+  min: 1,
+  max: 100,
+  offsetDays: 0,
+  by: 1,
+  separator: ', ',
+  prefix: 'Test',
+  from: '2027-01-01',
+  to: '2027-12-31',
+  argument: '',
+  replacement: '',
+  table: '',
+  column: 'Status',
+  tableLabel: 'Results',
+  source: 'data/maildir',
+  subjectContains: 'Welcome',
 };
 
 let draftCounter = 0;
@@ -138,6 +176,55 @@ export function draftStepFromPalette(definition: StepTypeDefinition): UiStep {
     core.connection = 'data/data.db';
     core.query = 'SELECT * FROM leads';
   }
+  // Target-style UI steps (object/field/label/page-object all
+  // optional in the palette) still need one concrete target, so a
+  // fresh step points at a real field instead of nothing.
+  const TARGET_STEP_TYPES = new Set([
+    'ui.selectRadio', 'ui.keyboard', 'ui.scrollTo', 'ui.waitForElement',
+    'ui.assertVisible', 'ui.assertHidden', 'ui.getText', 'ui.fileUpload',
+  ]);
+  if (TARGET_STEP_TYPES.has(definition.id)) {
+    core.object = 'Lead';
+    core.field = 'Status';
+    core.fieldLabel = 'Lead Status';
+  }
+  if (definition.id === 'ui.fileUpload') core.path = 'data/upload.pdf';
+  if (definition.id === 'ui.datePicker') core.value = '2027-01-15';
+  if (definition.id === 'ui.getText') core.outputVariable = 'FieldText';
+  if (definition.id === 'api.metadataDeployCheck') {
+    // Either a deploy id or an expected status identifies the check.
+    core.expectedStatus = 'Succeeded';
+    delete core.deployId;
+  }
+  if (definition.id === 'salesforce.navigate') {
+    core.object = 'Lead';
+    delete core.recordId;
+    delete core.url;
+  }
+  if (definition.id === 'ui.assertUrl') core.contains = '/lightning/';
+  if (definition.id === 'control.switch') {
+    // Every switch case needs at least one child step to save/run,
+    // so a fresh case starts with a comment placeholder to replace.
+    core.cases = [
+      {
+        value: 'New',
+        children: [
+          { id: `${id}-case-1`, type: 'utility.comment', text: 'Comment' },
+        ],
+      },
+    ];
+  }
+  if (definition.id === 'api.httpCheck') {
+    // The generic url starter is a Lightning path; an external API
+    // check needs a full http(s) address to validate untouched.
+    core.url = 'https://example.com/health';
+  }
+  if (definition.id === 'assert.emailReceived') {
+    // Source alone does not validate: at least one contains
+    // criterion is required, so start with a subject check.
+    core.source = 'data/maildir';
+    core.subjectContains = 'Welcome';
+  }
   const children = Array.isArray(core.children) ? [] : undefined;
   return {
     id,
@@ -147,7 +234,6 @@ export function draftStepFromPalette(definition: StepTypeDefinition): UiStep {
   };
 }
 
-/** Convert a captured draft step into a checklist step. */
 export type CaptureInteraction = 'set' | 'clear' | 'click' | 'assert' | 'lookup';
 
 /** Convert a captured draft step into a checklist step. The interaction
@@ -163,6 +249,24 @@ export function draftToUiStep(
   const id = `capture-${draftCounter}`;
   const step = draft.step;
   const isReference = draft.form.fieldDetails.valueType === 'reference';
+  // Tab and datatable captures keep their own step types: they have
+  // no object/field target, so the set/assert/lookup mapping below
+  // would lose the tab label / row and column that identify them.
+  if (step.type === 'ui.selectTab') {
+    const core = { id, type: 'ui.selectTab', label: step.label ?? value };
+    return { id, core: core as unknown as CoreStep, status: passed ? 'passed' : 'pending' };
+  }
+  if (step.type === 'ui.tableRowAssert') {
+    const core: Record<string, unknown> = {
+      id,
+      type: 'ui.tableRowAssert',
+      rowText: step.rowText ?? value,
+    };
+    if (step.column) core.column = step.column;
+    const expected = step.expected ?? value;
+    if (expected) core.expected = expected;
+    return { id, core: core as unknown as CoreStep, status: passed ? 'passed' : 'pending' };
+  }
   const chosen: CaptureInteraction =
     interaction ??
     (step.type === 'ui.click'

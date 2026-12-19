@@ -60,3 +60,15 @@ Pass Salesforce credentials through your client's secret/env
 mechanism, never by committing them in a config file. For
 validation, palette, and dry-run use, no credentials are needed at
 all.
+
+## Proof
+
+`test/live-client.test.ts` spawns the real server process and talks
+to it as an MCP client does — newline-delimited JSON-RPC 2.0 over
+stdio: `initialize`, `notifications/initialized`, `ping`,
+`tools/list`, and `tools/call` (`list_tests`, `validate_test`,
+`list_palette_steps`, plus unknown-tool and unknown-method errors).
+No MCP SDK is bundled with this repo, so the test client is a minimal
+JSON-RPC client; the wire protocol exercised is the real one. A
+third-party MCP host (editor/assistant) has not been run against it
+from this repo.

@@ -26,6 +26,8 @@ export interface TestRef {
   name: string;
   /** Project-relative path of the test case file, when known. */
   path?: string;
+  /** Salesforce object the test mainly covers, for coverage analytics. */
+  objectApiName?: string;
 }
 
 export interface TestPlan {

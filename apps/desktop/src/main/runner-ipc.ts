@@ -5,9 +5,13 @@ import { pathToFileURL } from 'node:url';
 import {
   RunnerService,
   resolveFfmpegPath,
+  type DebugMode,
+  type DebugSessionState,
+  type MultiOrgTargetRequest,
   type ParallelRunOptions,
   type RunRecord,
   type RunRequest,
+  type RunnerSession,
 } from './services/runner-service';
 import { saveFieldToPageObjectFile } from './services/page-object-service';
 import type { SalesforceService } from './services/salesforce-service';
@@ -31,9 +35,26 @@ function toResult<T>(run: () => Promise<T> | T): Promise<IpcResult<T>> {
  * Screenshot paths in results are converted to data URLs for thumbnails
  * so the renderer never needs filesystem access.
  */
+export interface RunnerIpcDeps {
+  isProjectOpen: () => boolean;
+  projectRoot: () => string | null;
+  /**
+   * Admin-guard enforcement before a normal/parallel run; throws to
+   * refuse the run before any org is touched.
+   */
+  beforeRun?: (requests: RunRequest[]) => Promise<void>;
+  /** Audit hook for every finished record (run/debug/multi-org). */
+  onRecordFinished?: (
+    record: RunRecord,
+    kind: 'run' | DebugMode | 'multi-org',
+  ) => void | Promise<void>;
+  /** Session for one multi-org target persona. */
+  sessionForTarget?: (target: MultiOrgTargetRequest) => Promise<RunnerSession | null>;
+}
+
 export function registerRunnerIpc(
   salesforce: SalesforceService,
-  project: { isProjectOpen: () => boolean; projectRoot: () => string | null },
+  project: RunnerIpcDeps,
 ): RunnerService {
   const runsDir = () => {
     const root = project.projectRoot();
@@ -53,6 +74,13 @@ export function registerRunnerIpc(
         win.webContents.send('runner:event', withScreenshotData(event));
       }
     },
+    onDebugState: (state: DebugSessionState) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        win.webContents.send('debug:state', withScreenshotData(state));
+      }
+    },
+    ...(project.onRecordFinished ? { onRecordFinished: project.onRecordFinished } : {}),
+    ...(project.sessionForTarget ? { sessionForTarget: project.sessionForTarget } : {}),
   });
   if (process.env.ORGSAATHI_DEMO_RUN === '1') {
     runner.seedDemoRun();
@@ -63,6 +91,7 @@ export function registerRunnerIpc(
       if (!project.isProjectOpen()) {
         throw new Error('Open or create a project first. Tests run inside a project.');
       }
+      await project.beforeRun?.([request]);
       return withScreenshotData(await runner.start(request));
     }),
   );
@@ -76,6 +105,7 @@ export function registerRunnerIpc(
         if (!Array.isArray(requests)) {
           throw new Error('No tests were selected to run. Choose at least one test, then run again.');
         }
+        await project.beforeRun?.(requests);
         const records = await runner.startMany(requests, options ?? {});
         return records.map((record) => withScreenshotData(record));
       }),
@@ -113,24 +143,35 @@ export function registerRunnerIpc(
   ipcMain.handle('runner:history', () =>
     toResult(() => runner.history().map((record) => withScreenshotData(record))),
   );
-  ipcMain.handle('runner:export-report', (_event, runId: string) =>
-    toResult(async () => {
-      const record = runner.history().find((r) => r.id === runId);
-      if (!record) throw new Error('That run is no longer in the history.');
-      const result = await dialog.showSaveDialog({
-        title: 'Export HTML report',
-        defaultPath: `${record.testName.replace(/[^A-Za-z0-9]+/g, '-').toLowerCase()}-report.html`,
-        filters: [{ name: 'HTML report', extensions: ['html'] }],
-      });
-      if (result.canceled || !result.filePath) return null;
-      fs.writeFileSync(result.filePath, runner.reportHtml(record));
-      return { path: result.filePath };
-    }),
+  ipcMain.handle(
+    'runner:export-report',
+    (_event, runId: string, format?: 'html' | 'pdf') =>
+      toResult(async () => {
+        const record = runner.history().find((r) => r.id === runId);
+        if (!record) throw new Error('That run is no longer in the history.');
+        const pdf = format === 'pdf';
+        const result = await dialog.showSaveDialog({
+          title: pdf ? 'Export PDF report' : 'Export HTML report',
+          defaultPath:
+            `${record.testName.replace(/[^A-Za-z0-9]+/g, '-').toLowerCase()}-report.` +
+            (pdf ? 'pdf' : 'html'),
+          filters: [
+            pdf
+              ? { name: 'PDF report', extensions: ['pdf'] }
+              : { name: 'HTML report', extensions: ['html'] },
+          ],
+        });
+        if (result.canceled || !result.filePath) return null;
+        if (pdf) fs.writeFileSync(result.filePath, await runner.reportPdf(record));
+        else fs.writeFileSync(result.filePath, runner.reportHtml(record));
+        return { path: result.filePath };
+      }),
   );
   return runner;
 }
 
-function withScreenshotData<T>(value: T): T {
+/** Convert screenshot paths to data URLs and video paths to file URLs for the renderer. */
+export function withScreenshotData<T>(value: T): T {
   const clone = JSON.parse(JSON.stringify(value)) as unknown;
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) {

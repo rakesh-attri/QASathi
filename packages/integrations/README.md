@@ -13,3 +13,9 @@ Integrations for OrgSaathi Test Management:
   (`X-OrgSaathi-Signature: sha256=<hmac>` when a secret is set).
 
 See `docs/integrations.md` for usage examples.
+
+Proof level: `test/mock-servers.test.ts` runs the Jira client and the
+webhook notifier over real HTTP against local mock servers (auth
+checked, stateful issue workflow; HMAC-verified webhook receiver),
+including bad-auth/bad-config errors and a scheduler-tick +
+notification flow. No real Jira site or external receiver is used.

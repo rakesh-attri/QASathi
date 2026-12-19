@@ -69,6 +69,8 @@ export interface RunStepResult {
   error?: string;
   explanation?: string;
   screenshot?: string;
+  /** Why no screenshot is attached when one was expected (failure capture). */
+  screenshotError?: string;
   screenshotDataUrl?: string;
 }
 
@@ -89,6 +91,8 @@ export interface RunRecord {
   flaky?: boolean;
   attemptStatuses?: Array<'passed' | 'failed' | 'aborted'>;
   screenshotWarning?: string;
+  connection?: string;
+  mode?: 'run' | 'debug' | 'builder';
   /** file:// URL for the run video, added by main for the player. */
   videoFileUrl?: string;
 }
@@ -158,6 +162,101 @@ export interface ProjectTreeNode {
   children?: ProjectTreeNode[];
 }
 
+
+export interface DataFactoryRecord {
+  id: string;
+  object: string;
+  name?: string;
+  tag: string;
+  createdAt: string;
+}
+
+export interface DataFactoryGenerateRequest {
+  object: string;
+  count: number;
+  tag: string;
+  /** Field API name -> value; "{n}" is replaced with the 1-based row number. */
+  fields: Record<string, string>;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  at: string;
+  actor: string;
+  action: string;
+  detail: string;
+  org?: string;
+}
+
+export interface AdminGuards {
+  /** Instance URLs the Runner may connect to. Empty = no restriction. */
+  allowedOrgs: string[];
+  /** When on, production orgs need explicit confirmation (native dialog in main). */
+  prodGuard: boolean;
+  /** When on, destructive steps (delete) are blocked in production. */
+  blockDestructiveInProd: boolean;
+}
+
+export interface JiraConfigState {
+  baseUrl: string;
+  email: string;
+  projectKey: string;
+  /** True when an API token is stored in secure storage. Token is never returned. */
+  tokenSet: boolean;
+}
+
+export type DebugMode = 'debug' | 'builder';
+
+export interface DebugSessionState {
+  sessionId: string;
+  mode: DebugMode;
+  status: 'idle' | 'running' | 'paused' | 'finished';
+  pauseReason?: 'step' | 'breakpoint' | 'error';
+  currentStep?: {
+    index: number;
+    path: string;
+    stepId: string;
+    type: string;
+    label: string;
+    variables: Record<string, string>;
+  };
+  lastResult?: RunStepResult;
+  results: RunStepResult[];
+  variables: Record<string, string>;
+  attempt: number;
+  replayWarning?: string;
+  error?: string;
+  record?: RunRecord;
+}
+
+export interface MultiOrgTargetRequest {
+  personaId?: string;
+  name: string;
+  variables?: Record<string, string>;
+}
+
+export interface MultiOrgRunResult {
+  testName: string;
+  status: 'passed' | 'failed';
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  parallel: boolean;
+  summary: {
+    connections: number;
+    executed: number;
+    passed: number;
+    failed: number;
+    steps: { total: number; passed: number; failed: number; skipped: number };
+  };
+  results: Array<{
+    connection: string;
+    personaId?: string;
+    instanceUrl?: string;
+    record: RunRecord;
+  }>;
+}
+
 export interface OrgSaathiBridge {
   getAppInfo(): Promise<AppInfo>;
   /** Start OAuth PKCE sign-in in the system browser. No password ever reaches OrgSaathi. */
@@ -166,6 +265,8 @@ export interface OrgSaathiBridge {
     clientId: string;
     environment: 'production' | 'sandbox';
     redirectUri?: string;
+    /** True when the user already confirmed connecting to production. */
+    confirmProduction?: boolean;
   }): Promise<IpcResult<SalesforceConnectionStatus>>;
   salesforceStatus(): Promise<IpcResult<SalesforceConnectionStatus>>;
   salesforceDisconnect(): Promise<IpcResult<SalesforceConnectionStatus>>;
@@ -198,6 +299,7 @@ export interface OrgSaathiBridge {
     screenshotOnFailure?: boolean;
     screenshotEveryStep?: boolean;
     retryCount?: number;
+    confirmProduction?: boolean;
   }): Promise<IpcResult<RunRecord>>;
   runnerStartMany(
     requests: Array<{
@@ -209,6 +311,7 @@ export interface OrgSaathiBridge {
       screenshotOnFailure?: boolean;
       screenshotEveryStep?: boolean;
       retryCount?: number;
+      confirmProduction?: boolean;
     }>,
     options?: { concurrency?: number },
   ): Promise<IpcResult<RunRecord[]>>;
@@ -225,7 +328,7 @@ export interface OrgSaathiBridge {
     IpcResult<{ path: string; screenName: string; fieldName: string; label: string }>
   >;
   runnerHistory(): Promise<IpcResult<RunRecord[]>>;
-  runnerExportReport(runId: string): Promise<IpcResult<{ path: string } | null>>;
+  runnerExportReport(runId: string, format?: 'html' | 'pdf'): Promise<IpcResult<{ path: string } | null>>;
   onRunEvent(callback: (event: RunEvent) => void): () => void;
   /** Project-first workspace: no project open means Projects home. */
   workspaceState(): Promise<IpcResult<WorkspaceState>>;
@@ -251,6 +354,67 @@ export interface OrgSaathiBridge {
   treeRename(path: string, newName: string): Promise<IpcResult<ProjectTreeNode[]>>;
   treeDuplicate(path: string): Promise<IpcResult<ProjectTreeNode[]>>;
   treeRemove(path: string): Promise<IpcResult<ProjectTreeNode[]>>;
+
+  /** Data Factory: generate/list/clean up tagged records in the connected org. */
+  dataFactoryGenerate(request: DataFactoryGenerateRequest): Promise<IpcResult<DataFactoryRecord[]>>;
+  dataFactoryList(tag?: string): Promise<IpcResult<DataFactoryRecord[]>>;
+  dataFactoryCleanup(tag: string): Promise<IpcResult<{ deleted: number; failed: string[] }>>;
+  /** Project audit log, newest first. */
+  auditLogList(options?: { limit?: number }): Promise<IpcResult<AuditLogEntry[]>>;
+  adminGuardsGet(): Promise<IpcResult<AdminGuards>>;
+  adminGuardsSave(guards: AdminGuards): Promise<IpcResult<AdminGuards>>;
+  jiraConfigGet(): Promise<IpcResult<JiraConfigState | null>>;
+  jiraConfigSave(config: {
+    baseUrl: string;
+    email: string;
+    projectKey: string;
+    /** Omit to keep the stored token. Stored in secure storage, never in project files. */
+    apiToken?: string;
+  }): Promise<IpcResult<JiraConfigState>>;
+  jiraConfigTestConnection(config?: {
+    baseUrl: string;
+    email: string;
+    projectKey: string;
+    apiToken?: string;
+  }): Promise<IpcResult<{ account: string; projectName?: string }>>;
+  /** Debug/Builder interactive sessions. State streams on onDebugState. */
+  debugStart(request: {
+    testCase: unknown;
+    mode?: DebugMode;
+    breakpointStepIds?: string[];
+    variables?: Record<string, string>;
+    screenshotOnFailure?: boolean;
+    screenshotEveryStep?: boolean;
+    confirmProduction?: boolean;
+  }): Promise<IpcResult<DebugSessionState>>;
+  builderStart(request: {
+    testCase: unknown;
+    breakpointStepIds?: string[];
+    variables?: Record<string, string>;
+    screenshotOnFailure?: boolean;
+    confirmProduction?: boolean;
+  }): Promise<IpcResult<DebugSessionState>>;
+  debugStepForward(sessionId?: string): Promise<IpcResult<DebugSessionState>>;
+  debugStepBack(sessionId?: string): Promise<IpcResult<DebugSessionState>>;
+  debugPause(sessionId?: string): Promise<IpcResult<DebugSessionState>>;
+  debugResume(sessionId?: string): Promise<IpcResult<DebugSessionState>>;
+  debugAbort(sessionId?: string): Promise<IpcResult<DebugSessionState>>;
+  debugState(sessionId?: string): Promise<IpcResult<DebugSessionState | null>>;
+  onDebugState(callback: (state: DebugSessionState) => void): () => void;
+  /** Run one test across several connections; results separated per connection. */
+  runnerRunAcrossConnections(request: {
+    testCase: unknown;
+    targets: MultiOrgTargetRequest[];
+    variables?: Record<string, string>;
+    parallel?: boolean;
+    concurrency?: number;
+    stopOnFailure?: boolean;
+    screenshotOnFailure?: boolean;
+    screenshotEveryStep?: boolean;
+    confirmProduction?: boolean;
+  }): Promise<IpcResult<MultiOrgRunResult>>;
+  /** Export a run report as PDF (save dialog in main). Null means cancelled. */
+  runnerExportPdfReport(runId: string): Promise<IpcResult<{ path: string } | null>>;
 }
 
 const bridge: OrgSaathiBridge = {
@@ -316,8 +480,8 @@ const bridge: OrgSaathiBridge = {
     >,
   runnerHistory: () =>
     ipcRenderer.invoke('runner:history') as Promise<IpcResult<RunRecord[]>>,
-  runnerExportReport: (runId) =>
-    ipcRenderer.invoke('runner:export-report', runId) as Promise<
+  runnerExportReport: (runId, format) =>
+    ipcRenderer.invoke('runner:export-report', runId, format) as Promise<
       IpcResult<{ path: string } | null>
     >,
   onRunEvent: (callback: (event: RunEvent) => void) => {
@@ -348,6 +512,30 @@ const bridge: OrgSaathiBridge = {
   treeRename: (path, newName) => ipcRenderer.invoke('tree:rename', path, newName) as Promise<IpcResult<ProjectTreeNode[]>>,
   treeDuplicate: (path) => ipcRenderer.invoke('tree:duplicate', path) as Promise<IpcResult<ProjectTreeNode[]>>,
   treeRemove: (path) => ipcRenderer.invoke('tree:remove', path) as Promise<IpcResult<ProjectTreeNode[]>>,
+  dataFactoryGenerate: (request) => ipcRenderer.invoke('data-factory:generate', request) as Promise<IpcResult<DataFactoryRecord[]>>,
+  dataFactoryList: (tag) => ipcRenderer.invoke('data-factory:list', tag) as Promise<IpcResult<DataFactoryRecord[]>>,
+  dataFactoryCleanup: (tag) => ipcRenderer.invoke('data-factory:cleanup', tag) as Promise<IpcResult<{ deleted: number; failed: string[] }>>,
+  auditLogList: (options) => ipcRenderer.invoke('audit:list', options) as Promise<IpcResult<AuditLogEntry[]>>,
+  adminGuardsGet: () => ipcRenderer.invoke('admin-guards:get') as Promise<IpcResult<AdminGuards>>,
+  adminGuardsSave: (guards) => ipcRenderer.invoke('admin-guards:save', guards) as Promise<IpcResult<AdminGuards>>,
+  jiraConfigGet: () => ipcRenderer.invoke('jira:config-get') as Promise<IpcResult<JiraConfigState | null>>,
+  jiraConfigSave: (config) => ipcRenderer.invoke('jira:config-save', config) as Promise<IpcResult<JiraConfigState>>,
+  jiraConfigTestConnection: (config) => ipcRenderer.invoke('jira:test-connection', config) as Promise<IpcResult<{ account: string; projectName?: string }>>,
+  debugStart: (request) => ipcRenderer.invoke('debug:start', request) as Promise<IpcResult<DebugSessionState>>,
+  builderStart: (request) => ipcRenderer.invoke('builder:start', request) as Promise<IpcResult<DebugSessionState>>,
+  debugStepForward: (sessionId) => ipcRenderer.invoke('debug:step-forward', sessionId) as Promise<IpcResult<DebugSessionState>>,
+  debugStepBack: (sessionId) => ipcRenderer.invoke('debug:step-back', sessionId) as Promise<IpcResult<DebugSessionState>>,
+  debugPause: (sessionId) => ipcRenderer.invoke('debug:pause', sessionId) as Promise<IpcResult<DebugSessionState>>,
+  debugResume: (sessionId) => ipcRenderer.invoke('debug:resume', sessionId) as Promise<IpcResult<DebugSessionState>>,
+  debugAbort: (sessionId) => ipcRenderer.invoke('debug:abort', sessionId) as Promise<IpcResult<DebugSessionState>>,
+  debugState: (sessionId) => ipcRenderer.invoke('debug:state', sessionId) as Promise<IpcResult<DebugSessionState | null>>,
+  onDebugState: (callback: (state: DebugSessionState) => void) => {
+    const listener = (_event: unknown, state: DebugSessionState) => callback(state);
+    ipcRenderer.on('debug:state', listener);
+    return () => ipcRenderer.removeListener('debug:state', listener);
+  },
+  runnerRunAcrossConnections: (request) => ipcRenderer.invoke('runner:run-across-connections', request) as Promise<IpcResult<MultiOrgRunResult>>,
+  runnerExportPdfReport: (runId) => ipcRenderer.invoke('runner:export-pdf-report', runId) as Promise<IpcResult<{ path: string } | null>>,
 };
 
 contextBridge.exposeInMainWorld('orgsaathi', bridge);

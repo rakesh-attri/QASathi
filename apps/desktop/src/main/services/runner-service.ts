@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import type { RunReport, StepResult, TestCase } from '@orgsaathi/runner';
 import { validateTestCase } from '@orgsaathi/core';
 import { ElectronUiDriver } from './electron-ui-driver';
+import { importEsmPackage } from './dynamic-import';
 import { loadPageObjects, type PageObjectFile } from './page-object-service';
 
 /**
@@ -24,6 +25,9 @@ export interface RunnerSession {
   instanceUrl: string;
   accessToken: string;
   frontDoorUrl: string;
+  /** Connection/persona name this session belongs to (multi-org runs). */
+  connectionName?: string;
+  environment?: 'production' | 'sandbox';
 }
 
 export interface RunRequest {
@@ -46,6 +50,107 @@ export interface RunRequest {
   retryCount?: number;
   /** Video frame capture interval in ms (100-5000, default 500). */
   videoFrameIntervalMs?: number;
+  /**
+   * True when the user already confirmed running against production
+   * (admin guards). Without it, main asks through a native dialog
+   * when the production guard is on.
+   */
+  confirmProduction?: boolean;
+}
+
+/** Debug pauses before each step; Builder runs with per-step screenshots and pauses on failure. */
+export type DebugMode = 'debug' | 'builder';
+
+export interface DebugStartRequest extends RunRequest {
+  mode?: DebugMode;
+}
+
+/** Renderer-facing snapshot of a debug/builder session. */
+export interface DebugSessionState {
+  sessionId: string;
+  mode: DebugMode;
+  status: 'idle' | 'running' | 'paused' | 'finished';
+  pauseReason?: 'step' | 'breakpoint' | 'error';
+  currentStep?: {
+    index: number;
+    path: string;
+    stepId: string;
+    type: string;
+    label: string;
+    variables: Record<string, string>;
+  };
+  lastResult?: StepResult;
+  results: StepResult[];
+  variables: Record<string, string>;
+  attempt: number;
+  replayWarning?: string;
+  error?: string;
+  /** Final run record once the session finishes (also in history). */
+  record?: RunRecord;
+}
+
+/** One connection target for a multi-org run. */
+export interface MultiOrgTargetRequest {
+  /** Persona id to sign in as; omit to use the active connection. */
+  personaId?: string;
+  /** Display name; results are separated under this name. Must be unique. */
+  name: string;
+  /** Variables only this connection's run starts with. */
+  variables?: Record<string, string>;
+}
+
+export interface MultiOrgRunRequest extends RunRequest {
+  targets: MultiOrgTargetRequest[];
+  /** Run connections in parallel instead of one after another. */
+  parallel?: boolean;
+  concurrency?: number;
+  stopOnFailure?: boolean;
+}
+
+export interface MultiOrgRunResult {
+  testName: string;
+  status: 'passed' | 'failed';
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  parallel: boolean;
+  summary: {
+    connections: number;
+    executed: number;
+    passed: number;
+    failed: number;
+    steps: { total: number; passed: number; failed: number; skipped: number };
+  };
+  /** One entry per executed connection, in target order. */
+  results: Array<{
+    connection: string;
+    personaId?: string;
+    instanceUrl?: string;
+    record: RunRecord;
+  }>;
+}
+
+/** Structural shape of the runner package's interactive session. */
+export interface RunSessionLike {
+  start(): Promise<RunReport>;
+  stepForward(): boolean;
+  stepBackward(): Promise<boolean>;
+  pause(): boolean;
+  resume(): boolean;
+  abort(): boolean;
+  getState(): {
+    mode: string;
+    status: DebugSessionState['status'];
+    pauseReason?: DebugSessionState['pauseReason'];
+    currentStep?: DebugSessionState['currentStep'];
+    lastResult?: StepResult;
+    results: StepResult[];
+    variables: Record<string, string>;
+    attempt: number;
+    report?: RunReport;
+    replayWarning?: string;
+    error?: string;
+  };
 }
 
 export interface ParallelRunOptions {
@@ -95,6 +200,10 @@ export interface RunRecord {
   attemptStatuses?: Array<'passed' | 'failed' | 'aborted'>;
   /** Why per-step screenshots could not all be captured. */
   screenshotWarning?: string;
+  /** Connection/persona name the run executed against (multi-org). */
+  connection?: string;
+  /** Run mode: straight run, debug stepping, or builder authoring. */
+  mode?: 'run' | DebugMode;
 }
 
 export interface RunnerDrivers {
@@ -138,23 +247,65 @@ export interface RunnerServiceDeps {
   ffmpegPath?: string;
   /** Injectable video assembly for tests; defaults to ffmpeg. */
   assembleVideo?: (framesDir: string, outputPath: string, fps: number) => Promise<void>;
+  /** Debug/builder session state snapshots, streamed to the renderer. */
+  onDebugState?: (state: DebugSessionState) => void;
+  /** Called with every finished record (run/debug/multi-org), for audit. */
+  onRecordFinished?: (
+    record: RunRecord,
+    kind: 'run' | DebugMode | 'multi-org',
+  ) => void | Promise<void>;
+  /**
+   * Session for one multi-org target (signs in as that persona), or
+   * null when the target has no stored sign-in. Defaults to the
+   * active session for every target.
+   */
+  sessionForTarget?: (target: MultiOrgTargetRequest) => Promise<RunnerSession | null>;
+  /** Injectable session factory for tests; defaults to the runner package. */
+  createSession?: (
+    mode: DebugMode,
+    testCase: TestCase,
+    driversFactory: () => Promise<RunnerDrivers>,
+    options: Record<string, unknown>,
+  ) => Promise<RunSessionLike>;
+  /** Injectable multi-connection engine for tests. */
+  runAcrossConnections?: (
+    testCase: TestCase,
+    targets: Array<{
+      name: string;
+      drivers: () => Promise<RunnerDrivers>;
+      initialVariables?: Record<string, unknown>;
+    }>,
+    options: Record<string, unknown>,
+  ) => Promise<{
+    testName: string;
+    status: 'passed' | 'failed';
+    startedAt: string;
+    finishedAt: string;
+    durationMs: number;
+    parallel: boolean;
+    summary: MultiOrgRunResult['summary'];
+    results: Array<{ connection: string; report: RunReport }>;
+  }>;
+  /** Injectable PDF renderer for tests; defaults to reportToPdf. */
+  reportToPdf?: (report: RunReport) => Promise<Uint8Array> | Uint8Array;
 }
 
 const HISTORY_FILE = 'run-history.json';
 const MAX_HISTORY = 50;
 
-const nativeImport = new Function('specifier', 'return import(specifier)') as (
-  specifier: string,
-) => Promise<Record<string, unknown>>;
-
 async function importEsm(packageName: string): Promise<Record<string, unknown>> {
-  try {
-    return await nativeImport(packageName);
-  } catch {
-    // Fall back to resolving from the workspace layout next to the app.
-    const candidate = path.join(__dirname, '..', '..', '..', '..', 'packages', packageName.replace('@orgsaathi/', ''), 'dist', 'index.js');
-    return nativeImport(pathToFileURL(candidate).toString());
-  }
+  return importEsmPackage(packageName);
+}
+
+interface DebugContext {
+  id: string;
+  mode: DebugMode;
+  session: RunSessionLike;
+  request: DebugStartRequest;
+  runnerSession: RunnerSession;
+  drivers: RunnerDrivers[];
+  record?: RunRecord;
+  recordedAttempt: number;
 }
 
 export class RunnerService {
@@ -162,6 +313,7 @@ export class RunnerService {
   #activeRunIds = new Set<string>();
   #pauseDecisions = new Map<string, (decision: 'continue' | 'abort') => void>();
   #abortRequestedIds = new Set<string>();
+  #debug: DebugContext | null = null;
 
   constructor(deps: RunnerServiceDeps) {
     this.#deps = deps;
@@ -330,6 +482,7 @@ export class RunnerService {
       final.flaky = final.status === 'passed' && attemptStatuses.length > 1;
       this.#saveHistory([final, ...this.history()].slice(0, MAX_HISTORY));
       this.#deps.onEvent({ type: 'finished', runId, record: final });
+      await this.#deps.onRecordFinished?.(final, 'run');
       return final;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'The run failed to start.';
@@ -432,6 +585,10 @@ export class RunnerService {
         resolveDataPath: (filePath: string) =>
           resolveProjectDataPath(projectRoot, filePath),
         pauseOnError: Boolean(request.pauseOnError) || breakpoints.size > 0,
+        // Failure screenshots are guaranteed by the engine unless the
+        // user turned them off; when capture is impossible the step
+        // result carries screenshotError saying why.
+        screenshotOnFailure: request.screenshotOnFailure !== false,
         initialVariables: { ...(request.variables ?? {}) },
         onStepResult: (result: StepResult) => {
           if (request.screenshotEveryStep && !result.screenshot && latestScreenshot) {
@@ -481,6 +638,7 @@ export class RunnerService {
             'Run video was not recorded because the runner captured no frames (screenshots unavailable).';
         }
       }
+      ensureFailureScreenshotErrors(report.results, request.screenshotOnFailure !== false);
       return {
         id: runId,
         testName: report.testName,
@@ -491,6 +649,8 @@ export class RunnerService {
         summary: report.summary,
         results: report.results,
         instanceUrl: session.instanceUrl,
+        mode: 'run' as const,
+        ...(session.connectionName ? { connection: session.connectionName } : {}),
         ...(videoPath ? { videoPath } : {}),
         ...(videoWarning ? { videoWarning } : {}),
         ...(framesPath ? { framesPath } : {}),
@@ -588,6 +748,496 @@ export class RunnerService {
       this.decide('abort', id);
     }
     return acted;
+  }
+
+
+  /* ---------------------------------------------------------------- */
+  /* Debug / Builder sessions                                          */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Start an interactive debug or builder session through the runner
+   * package's createDebugSession / createBuilderSession. Debug pauses
+   * before the first step; Builder runs with a screenshot after every
+   * step and pauses on failure. State snapshots stream through
+   * onDebugState (and the debug:state IPC channel); the finished
+   * record lands in history and onRecordFinished like a normal run.
+   * Step-backward is replay: fresh drivers per attempt, side effects
+   * of the earlier attempt are not undone (the runner documents this).
+   */
+  async startDebug(request: DebugStartRequest): Promise<DebugSessionState> {
+    if (this.#activeRunIds.size > 0) {
+      throw new Error('A run is already in progress. Stop it before starting another.');
+    }
+    validateRunRequest(request);
+    if ((request.retryCount ?? 0) > 0) {
+      throw new Error(
+        'Retries do not apply to debug/builder sessions: you control each step. ' +
+          'Set retry count to 0, or use a normal run for retry/flaky detection.',
+      );
+    }
+    const mode: DebugMode = request.mode === 'builder' ? 'builder' : 'debug';
+    const session = await this.#deps.session();
+    if (!session) {
+      throw new Error('No Salesforce org is connected. Open Connections and sign in before running a test.');
+    }
+    const pageObjects = await loadPageObjects(this.#deps.projectRoot?.());
+    const sessionId = `debug-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const drivers: RunnerDrivers[] = [];
+    let attempt = 0;
+    const driversFactory = async (): Promise<RunnerDrivers> => {
+      attempt += 1;
+      const dir = path.join(this.#runsDir(), sessionId, `attempt-${attempt}`);
+      fs.mkdirSync(dir, { recursive: true });
+      // Close the previous attempt's browser before replaying.
+      const previous = drivers[drivers.length - 1];
+      if (previous) await previous.ui.close?.().catch(() => undefined);
+      const created = this.#deps.createDrivers
+        ? await this.#deps.createDrivers(session, dir, dir)
+        : await this.#defaultDrivers(session, dir, false);
+      if (request.screenshotOnFailure === false && mode !== 'builder' && !request.screenshotEveryStep) {
+        delete created.ui.screenshot;
+      }
+      drivers.push(created);
+      return created;
+    };
+    const projectRoot = this.#deps.projectRoot?.() ?? null;
+    const options: Record<string, unknown> = {
+      ...(pageObjects ? { pageObjects } : {}),
+      loadTest: (name: string) => loadProjectTest(projectRoot, name),
+      readFile: (filePath: string) => readProjectDataFile(projectRoot, filePath),
+      readBinaryFile: (filePath: string) => readProjectDataFileBinary(projectRoot, filePath),
+      resolveDataPath: (filePath: string) => resolveProjectDataPath(projectRoot, filePath),
+      breakpoints: [...(request.breakpointStepIds ?? [])],
+      screenshotOnFailure: request.screenshotOnFailure !== false,
+      screenshotEachStep: mode === 'builder' || Boolean(request.screenshotEveryStep),
+      initialVariables: { ...(request.variables ?? {}) },
+      ...(session.connectionName ? { connectionName: session.connectionName } : {}),
+      onStepResult: (result: StepResult) => {
+        this.#deps.onEvent({ type: 'step', runId: sessionId, result });
+      },
+      onStateChange: () => {
+        if (this.#debug?.id === sessionId) {
+          this.#deps.onDebugState?.(this.#debugState());
+        }
+      },
+    };
+    const runSession = this.#deps.createSession
+      ? await this.#deps.createSession(mode, request.testCase, driversFactory, options)
+      : await this.#defaultSession(mode, request.testCase, driversFactory, options);
+    this.#debug = {
+      id: sessionId,
+      mode,
+      session: runSession,
+      request,
+      runnerSession: session,
+      drivers,
+      recordedAttempt: 0,
+    };
+    this.#activeRunIds.add(sessionId);
+    this.#deps.onEvent({
+      type: 'started',
+      runId: sessionId,
+      testName: request.testCase.name,
+      totalSteps: countSteps(request.testCase.steps as Array<Record<string, unknown>>),
+    });
+    this.#watchDebugCompletion();
+    runSession.start();
+    // Let the session reach its first pause (debug) or first steps
+    // (builder) so the caller gets a meaningful initial state.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const state = this.#debugState();
+    this.#deps.onDebugState?.(state);
+    return state;
+  }
+
+  async #defaultSession(
+    mode: DebugMode,
+    testCase: TestCase,
+    driversFactory: () => Promise<RunnerDrivers>,
+    options: Record<string, unknown>,
+  ): Promise<RunSessionLike> {
+    const runnerModule = await importEsm('@orgsaathi/runner');
+    const create = (mode === 'builder'
+      ? runnerModule.createBuilderSession
+      : runnerModule.createDebugSession) as (
+      tc: TestCase,
+      drivers: () => Promise<RunnerDrivers>,
+      opts: Record<string, unknown>,
+    ) => RunSessionLike;
+    return create(testCase, driversFactory, options);
+  }
+
+  #debugState(): DebugSessionState {
+    const debug = this.#debug as DebugContext;
+    const state = debug.session.getState();
+    return {
+      sessionId: debug.id,
+      mode: debug.mode,
+      status: state.status,
+      ...(state.pauseReason ? { pauseReason: state.pauseReason } : {}),
+      ...(state.currentStep ? { currentStep: state.currentStep } : {}),
+      ...(state.lastResult ? { lastResult: state.lastResult } : {}),
+      results: state.results,
+      variables: state.variables,
+      attempt: state.attempt,
+      ...(state.replayWarning ? { replayWarning: state.replayWarning } : {}),
+      ...(state.error ? { error: state.error } : {}),
+      ...(debug.record ? { record: debug.record } : {}),
+    };
+  }
+
+  /** Current debug/builder state, or null when no session exists. */
+  debugState(sessionId?: string): DebugSessionState | null {
+    if (!this.#debug) return null;
+    if (sessionId && sessionId !== this.#debug.id) return null;
+    return this.#debugState();
+  }
+
+  #requireDebug(sessionId?: string): DebugContext {
+    if (!this.#debug || (sessionId && sessionId !== this.#debug.id)) {
+      throw new Error(
+        'No debug session is active. Start a debug or builder session first, then step, resume, or abort it.',
+      );
+    }
+    return this.#debug;
+  }
+
+  #watchDebugCompletion(): void {
+    const debug = this.#debug as DebugContext;
+    const attemptAtWatch = debug.session.getState().attempt;
+    debug.session
+      .start()
+      .then(async (report) => {
+        if (this.#debug?.id !== debug.id) return;
+        if (debug.recordedAttempt >= attemptAtWatch && debug.record) return;
+        debug.recordedAttempt = attemptAtWatch;
+        ensureFailureScreenshotErrors(
+          report.results,
+          debug.request.screenshotOnFailure !== false,
+        );
+        const record: RunRecord = {
+          id: debug.id,
+          testName: report.testName,
+          status: report.aborted ? 'aborted' : report.status,
+          startedAt: report.startedAt,
+          finishedAt: report.finishedAt,
+          durationMs: report.durationMs,
+          summary: report.summary,
+          results: report.results,
+          instanceUrl: debug.runnerSession.instanceUrl,
+          mode: debug.mode,
+          ...(debug.runnerSession.connectionName
+            ? { connection: debug.runnerSession.connectionName }
+            : {}),
+          videoWarning:
+            'Run video is not recorded in debug/builder mode; step screenshots are captured instead.',
+        };
+        debug.record = record;
+        const history = this.history().filter((entry) => entry.id !== record.id);
+        this.#saveHistory([record, ...history].slice(0, MAX_HISTORY));
+        this.#activeRunIds.delete(debug.id);
+        for (const drivers of debug.drivers) {
+          await drivers.ui.close?.().catch(() => undefined);
+        }
+        this.#deps.onEvent({ type: 'finished', runId: debug.id, record });
+        await this.#deps.onRecordFinished?.(record, debug.mode);
+        this.#deps.onDebugState?.(this.#debugState());
+      })
+      .catch((error: unknown) => {
+        if (this.#debug?.id !== debug.id) return;
+        this.#activeRunIds.delete(debug.id);
+        const message = error instanceof Error ? error.message : 'The debug session failed.';
+        this.#deps.onEvent({ type: 'failed', runId: debug.id, error: message });
+        this.#deps.onDebugState?.(this.#debugState());
+      });
+  }
+
+  debugStepForward(sessionId?: string): DebugSessionState {
+    const debug = this.#requireDebug(sessionId);
+    if (!debug.session.stepForward()) {
+      throw new Error(
+        `The ${debug.mode} session is not paused (status: ${debug.session.getState().status}), ` +
+          'so there is no step to step forward from. Pause it first, or wait for it to finish.',
+      );
+    }
+    return this.#debugState();
+  }
+
+  async debugStepBack(sessionId?: string): Promise<DebugSessionState> {
+    const debug = this.#requireDebug(sessionId);
+    const wasFinished = debug.session.getState().status === 'finished';
+    const moved = await debug.session.stepBackward();
+    if (!moved) {
+      throw new Error(
+        'There is no earlier step to go back to. Step back works from a pause or a ' +
+          'finished session with at least two steps; pause a running session first.',
+      );
+    }
+    if (wasFinished) {
+      // Replay after finish: the session has a fresh completion
+      // promise and the run counts as active again.
+      delete debug.record;
+      this.#activeRunIds.add(debug.id);
+      this.#watchDebugCompletion();
+    }
+    const state = this.#debugState();
+    this.#deps.onDebugState?.(state);
+    return state;
+  }
+
+  debugPause(sessionId?: string): DebugSessionState {
+    const debug = this.#requireDebug(sessionId);
+    if (!debug.session.pause()) {
+      throw new Error(
+        `The ${debug.mode} session cannot pause now (status: ${debug.session.getState().status}). ` +
+          'Pause takes effect before the next step of a running session.',
+      );
+    }
+    return this.#debugState();
+  }
+
+  debugResume(sessionId?: string): DebugSessionState {
+    const debug = this.#requireDebug(sessionId);
+    if (!debug.session.resume()) {
+      throw new Error(
+        `The ${debug.mode} session is not paused (status: ${debug.session.getState().status}), ` +
+          'so there is nothing to resume.',
+      );
+    }
+    return this.#debugState();
+  }
+
+  debugAbort(sessionId?: string): DebugSessionState {
+    const debug = this.#requireDebug(sessionId);
+    if (!debug.session.abort()) {
+      throw new Error(
+        `The ${debug.mode} session cannot be aborted now (status: ${debug.session.getState().status}). ` +
+          'It may already have finished.',
+      );
+    }
+    return this.#debugState();
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Multi-org runs                                                    */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Run one test against several connections (personas) through the
+   * runner package's runTestAcrossConnections, keeping results
+   * separated per connection. The same org may appear twice under
+   * two persona names; each target gets its own session, drivers,
+   * screenshot folder, variables, and run record in history.
+   */
+  async runAcrossConnections(request: MultiOrgRunRequest): Promise<MultiOrgRunResult> {
+    if (this.#activeRunIds.size > 0) {
+      throw new Error('A run is already in progress. Stop it before starting another.');
+    }
+    validateRunRequest(request);
+    if (!Array.isArray(request.targets) || request.targets.length < 2) {
+      throw new Error(
+        'A multi-org run needs at least two connections. Choose two or more personas, ' +
+          'or use a normal run for a single org.',
+      );
+    }
+    if (request.pauseOnError || (request.breakpointStepIds?.length ?? 0) > 0) {
+      throw new Error(
+        'Pause-on-error and breakpoints do not apply to multi-org runs, because several ' +
+          'orgs execute under one request. Use a debug session on one org to step through it.',
+      );
+    }
+    if ((request.retryCount ?? 0) > 0) {
+      throw new Error(
+        'Retries do not apply to multi-org runs. Set retry count to 0, or run each org ' +
+          'separately for retry/flaky detection.',
+      );
+    }
+    const names = request.targets.map((target) => target.name?.trim());
+    if (names.some((name) => !name)) {
+      throw new Error('Every connection target needs a name so results can be told apart per org.');
+    }
+    const duplicate = names.find((name, i) => names.indexOf(name) !== i);
+    if (duplicate) {
+      throw new Error(
+        `Connection name "${duplicate}" is used twice. Give each org a unique name so its results stay separated.`,
+      );
+    }
+    // Resolve every session up front: a target with no sign-in fails
+    // the request before any org is touched.
+    const sessions: RunnerSession[] = [];
+    for (const target of request.targets) {
+      const targetSession = this.#deps.sessionForTarget
+        ? await this.#deps.sessionForTarget(target)
+        : await this.#deps.session();
+      if (!targetSession) {
+        throw new Error(
+          `"${target.name}" has no stored sign-in on this computer, so the multi-org run ` +
+            'cannot include it. Connect that persona once, or remove it from the selection.',
+        );
+      }
+      sessions.push({ ...targetSession, connectionName: target.name });
+    }
+    const pageObjects = await loadPageObjects(this.#deps.projectRoot?.());
+    const runId = `multi-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    this.#activeRunIds.add(runId);
+    const createdDrivers: RunnerDrivers[] = [];
+    try {
+      const targets = request.targets.map((target, index) => ({
+        name: target.name,
+        initialVariables: { ...(target.variables ?? {}) },
+        drivers: async (): Promise<RunnerDrivers> => {
+          const dir = path.join(this.#runsDir(), runId, slugForPath(target.name));
+          fs.mkdirSync(dir, { recursive: true });
+          const drivers = this.#deps.createDrivers
+            ? await this.#deps.createDrivers(sessions[index], dir, dir)
+            : await this.#defaultDrivers(sessions[index], dir, false);
+          if (request.screenshotOnFailure === false && !request.screenshotEveryStep) {
+            delete drivers.ui.screenshot;
+          }
+          createdDrivers.push(drivers);
+          return drivers;
+        },
+      }));
+      const projectRoot = this.#deps.projectRoot?.() ?? null;
+      const options: Record<string, unknown> = {
+        ...(pageObjects ? { pageObjects } : {}),
+        loadTest: (name: string) => loadProjectTest(projectRoot, name),
+        readFile: (filePath: string) => readProjectDataFile(projectRoot, filePath),
+        readBinaryFile: (filePath: string) => readProjectDataFileBinary(projectRoot, filePath),
+        resolveDataPath: (filePath: string) => resolveProjectDataPath(projectRoot, filePath),
+        parallel: Boolean(request.parallel),
+        ...(request.concurrency !== undefined ? { concurrency: request.concurrency } : {}),
+        ...(request.stopOnFailure !== undefined
+          ? { stopOnFailure: request.stopOnFailure }
+          : {}),
+        screenshotOnFailure: request.screenshotOnFailure !== false,
+        screenshotEachStep: Boolean(request.screenshotEveryStep),
+        initialVariables: { ...(request.variables ?? {}) },
+        onStepResult: (result: StepResult) => {
+          this.#deps.onEvent({ type: 'step', runId, result });
+        },
+      };
+      this.#deps.onEvent({
+        type: 'started',
+        runId,
+        testName: request.testCase.name,
+        totalSteps:
+          countSteps(request.testCase.steps as Array<Record<string, unknown>>) *
+          request.targets.length,
+      });
+      const report = this.#deps.runAcrossConnections
+        ? await this.#deps.runAcrossConnections(request.testCase, targets, options)
+        : await this.#defaultAcrossConnections(request.testCase, targets, options);
+      const results = report.results.map((entry) => {
+        const index = request.targets.findIndex((t) => t.name === entry.connection);
+        const target = request.targets[index];
+        ensureFailureScreenshotErrors(
+          entry.report.results,
+          request.screenshotOnFailure !== false,
+        );
+        const record: RunRecord = {
+          id: `${runId}-${slugForPath(entry.connection)}`,
+          testName: entry.report.testName,
+          status: entry.report.aborted ? 'aborted' : entry.report.status,
+          startedAt: entry.report.startedAt,
+          finishedAt: entry.report.finishedAt,
+          durationMs: entry.report.durationMs,
+          summary: entry.report.summary,
+          results: entry.report.results,
+          instanceUrl: sessions[index]?.instanceUrl,
+          connection: entry.connection,
+          mode: 'run',
+          videoWarning:
+            'Run video is not recorded for multi-org runs; failure screenshots are captured per org.',
+        };
+        return {
+          connection: entry.connection,
+          ...(target?.personaId ? { personaId: target.personaId } : {}),
+          ...(sessions[index]?.instanceUrl
+            ? { instanceUrl: sessions[index].instanceUrl }
+            : {}),
+          record,
+        };
+      });
+      const records = results.map((entry) => entry.record);
+      this.#saveHistory([...records, ...this.history()].slice(0, MAX_HISTORY));
+      for (const record of records) {
+        this.#deps.onEvent({ type: 'finished', runId: record.id, record });
+        await this.#deps.onRecordFinished?.(record, 'multi-org');
+      }
+      return {
+        testName: report.testName,
+        status: report.status,
+        startedAt: report.startedAt,
+        finishedAt: report.finishedAt,
+        durationMs: report.durationMs,
+        parallel: report.parallel,
+        summary: report.summary,
+        results,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'The multi-org run failed.';
+      this.#deps.onEvent({ type: 'failed', runId, error: message });
+      throw error;
+    } finally {
+      this.#activeRunIds.delete(runId);
+      for (const drivers of createdDrivers) {
+        await drivers.ui.close?.().catch(() => undefined);
+      }
+    }
+  }
+
+  async #defaultAcrossConnections(
+    testCase: TestCase,
+    targets: Array<{
+      name: string;
+      drivers: () => Promise<RunnerDrivers>;
+      initialVariables?: Record<string, unknown>;
+    }>,
+    options: Record<string, unknown>,
+  ): Promise<{
+    testName: string;
+    status: 'passed' | 'failed';
+    startedAt: string;
+    finishedAt: string;
+    durationMs: number;
+    parallel: boolean;
+    summary: MultiOrgRunResult['summary'];
+    results: Array<{ connection: string; report: RunReport }>;
+  }> {
+    const runnerModule = await importEsm('@orgsaathi/runner');
+    const run = runnerModule.runTestAcrossConnections as (
+      tc: TestCase,
+      t: typeof targets,
+      o: Record<string, unknown>,
+    ) => Promise<never>;
+    return run(testCase, targets, options);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* PDF report                                                        */
+  /* ---------------------------------------------------------------- */
+
+  /** PDF bytes for one run record, via the runner's reportToPdf. */
+  async reportPdf(record: RunRecord): Promise<Uint8Array> {
+    const report: RunReport = {
+      testName: record.testName,
+      status: record.status === 'passed' ? 'passed' : 'failed',
+      startedAt: record.startedAt,
+      finishedAt: record.finishedAt,
+      durationMs: record.durationMs,
+      results: record.results,
+      summary: record.summary,
+      variables: {},
+      ...(record.connection ? { connection: record.connection } : {}),
+      ...(record.mode ? { mode: record.mode } : {}),
+      ...(record.status === 'aborted' ? { aborted: true } : {}),
+    };
+    if (this.#deps.reportToPdf) return this.#deps.reportToPdf(report);
+    const runnerModule = await importEsm('@orgsaathi/runner');
+    const reportToPdf = runnerModule.reportToPdf as (r: RunReport) => Uint8Array;
+    return reportToPdf(report);
   }
 
   /** Self-contained HTML report for one run record. */
@@ -836,6 +1486,22 @@ export function loadProjectTest(
 }
 
 function validateRunRequest(request: RunRequest): void {
+  if (!request || typeof request !== 'object' || !request.testCase) {
+    throw new Error('No test was given to run. Open a test, then run again.');
+  }
+  const steps = (request.testCase as { steps?: unknown }).steps;
+  if (!Array.isArray(steps) || steps.length === 0) {
+    throw new Error(
+      'This test has no steps, so there is nothing to run. ' +
+        'Add a step with the Step Builder or the step palette, then run again.',
+    );
+  }
+  const validation = validateTestCase(request.testCase);
+  if (!validation.valid) {
+    throw new Error(
+      `This test cannot run because it has problems:\n${validation.errors.map((e) => `- ${e}`).join('\n')}`,
+    );
+  }
   const retryCount = request.retryCount ?? DEFAULT_RUNNER_OPTIONS.retryCount;
   if (!Number.isInteger(retryCount) || retryCount < 0 || retryCount > 5) {
     throw new Error(
@@ -849,6 +1515,33 @@ function validateRunRequest(request: RunRequest): void {
       `Video frame interval must be between 100 and 5000 ms (got ${interval}).`,
     );
   }
+}
+
+/**
+ * Failure screenshot guarantee at the desktop layer: every failed
+ * step ends up with either a screenshot or a screenshotError saying
+ * why none is attached (unless the user turned failure screenshots
+ * off). The engine already does this; this covers injected engines
+ * and older reports so the renderer can always explain a missing
+ * thumbnail instead of showing a silent gap.
+ */
+export function ensureFailureScreenshotErrors(
+  results: StepResult[],
+  screenshotOnFailure: boolean,
+): void {
+  if (!screenshotOnFailure) return;
+  for (const result of results) {
+    if (result.status === 'failed' && !result.screenshot && !result.screenshotError) {
+      result.screenshotError =
+        'No screenshot is attached because capture was unavailable for this step ' +
+        '(the runner driver provided no screenshot). The step error above is the ' +
+        'original failure.';
+    }
+  }
+}
+
+function slugForPath(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'connection';
 }
 
 /**

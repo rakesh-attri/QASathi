@@ -11,6 +11,8 @@ import {
   SettingsService,
   type AppSettings,
   type EnvironmentProfile,
+  type JsonStore,
+  type PersonaSummary,
   type RecentProject,
 } from './services/studio-service';
 
@@ -47,6 +49,8 @@ export interface StudioServices {
   personas(): PersonaService | null;
   testManagementLoad(): unknown;
   testManagementSave(state: unknown): void;
+  /** Project-file section store, or null when no project is open. */
+  section<T>(key: 'adminGuards' | 'jira'): JsonStore<T> | null;
 }
 
 const NO_PROJECT = 'Open or create a project first.';
@@ -66,6 +70,13 @@ export function registerStudioIpc(deps: {
   onPersonaActivated: () => void;
   onProjectOpened: (personas: PersonaService) => void;
   onProjectClosed: () => void;
+  /**
+   * Admin-guard check before a persona becomes the active connection;
+   * throw to refuse the switch. Receives the persona summary.
+   */
+  onBeforePersonaActivate?: (persona: PersonaSummary) => Promise<void>;
+  /** Audit hook for test file changes (create/rename/duplicate/remove). */
+  onTestChanged?: (action: string, detail: string, entityId: string) => void;
 }): StudioServices {
   const userData = app.getPath('userData');
   const demo = Object.entries(process.env).some(
@@ -217,8 +228,11 @@ export function registerStudioIpc(deps: {
 
   ipcMain.handle('personas:list', () => toResult(() => requireContext().personas.list()));
   ipcMain.handle('personas:activate', (_event, id: string) =>
-    toResult(() => {
+    toResult(async () => {
       const ctx = requireContext();
+      const summary = ctx.personas.summary(id);
+      if (!summary) throw new Error('That connection no longer exists.');
+      await deps.onBeforePersonaActivate?.(summary);
       const connection = ctx.personas.activate(id);
       const status = deps.salesforce.adoptConnection(connection);
       deps.onPersonaActivated();
@@ -241,19 +255,39 @@ export function registerStudioIpc(deps: {
   ipcMain.handle(
     'tree:create-test',
     (_event, folderRel: string, name: string, connection: string) =>
-      toResult(() => requireContext().tree.createTest(folderRel, name, connection)),
+      toResult(() => {
+        const nodes = requireContext().tree.createTest(folderRel, name, connection);
+        deps.onTestChanged?.(
+          'test.created',
+          `Test created: ${name}${folderRel ? ` in ${folderRel}` : ''}.`,
+          name,
+        );
+        return nodes;
+      }),
   );
   ipcMain.handle('tree:create-folder', (_event, parentRel: string, name: string) =>
     toResult(() => requireContext().tree.createFolder(parentRel, name)),
   );
   ipcMain.handle('tree:rename', (_event, rel: string, newName: string) =>
-    toResult(() => requireContext().tree.rename(rel, newName)),
+    toResult(() => {
+      const nodes = requireContext().tree.rename(rel, newName);
+      deps.onTestChanged?.('test.renamed', `Test renamed: ${rel} to ${newName}.`, rel);
+      return nodes;
+    }),
   );
   ipcMain.handle('tree:duplicate', (_event, rel: string) =>
-    toResult(() => requireContext().tree.duplicate(rel)),
+    toResult(() => {
+      const nodes = requireContext().tree.duplicate(rel);
+      deps.onTestChanged?.('test.duplicated', `Test duplicated: ${rel}.`, rel);
+      return nodes;
+    }),
   );
   ipcMain.handle('tree:remove', (_event, rel: string) =>
-    toResult(() => requireContext().tree.remove(rel)),
+    toResult(() => {
+      const nodes = requireContext().tree.remove(rel);
+      deps.onTestChanged?.('test.removed', `Test removed: ${rel}.`, rel);
+      return nodes;
+    }),
   );
 
   return {
@@ -268,6 +302,8 @@ export function registerStudioIpc(deps: {
       const ctx = requireContext();
       ctx.store.section<unknown>('testManagement').write(tmState);
     },
+    section: <T,>(key: 'adminGuards' | 'jira'): JsonStore<T> | null =>
+      context ? context.store.section<T>(key) : null,
   };
 }
 

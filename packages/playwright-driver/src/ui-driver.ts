@@ -1,6 +1,16 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { chromium, type Browser, type BrowserContext, type Frame, type Locator, type Page } from "playwright";
+import {
+  chromium,
+  firefox,
+  webkit,
+  type Browser,
+  type BrowserContext,
+  type BrowserType,
+  type Frame,
+  type Locator,
+  type Page,
+} from "playwright";
 import type {
   AssertFieldStep,
   ClickStep,
@@ -10,6 +20,62 @@ import type {
   UiDriver,
 } from "@orgsaathi/runner";
 import { labelCandidates } from "./labels.js";
+
+/** Browser engines the driver can launch through Playwright. */
+export type BrowserEngine = "chromium" | "firefox" | "webkit";
+
+/**
+ * Branded Chromium channels installed on the machine. Only valid with
+ * the chromium engine; Firefox and WebKit have no channel concept.
+ */
+export type BrowserChannel = "chrome" | "msedge";
+
+export const BROWSER_ENGINES: readonly BrowserEngine[] = [
+  "chromium",
+  "firefox",
+  "webkit",
+];
+
+export const BROWSER_CHANNELS: readonly BrowserChannel[] = ["chrome", "msedge"];
+
+/**
+ * Resolve and validate the browser engine/channel from options and the
+ * ORGSAATHI_BROWSER / ORGSAATHI_BROWSER_CHANNEL environment variables.
+ * Explicit options win over the environment. Throws a plain-language
+ * error for unknown values or a channel combined with Firefox/WebKit,
+ * instead of silently launching a different browser than requested.
+ */
+export function resolveBrowserSelection(options: {
+  browser?: string;
+  channel?: string;
+}): { engine: BrowserEngine; channel?: BrowserChannel; explicit: boolean } {
+  const rawEngine = options.browser ?? process.env.ORGSAATHI_BROWSER;
+  const rawChannel = options.channel ?? process.env.ORGSAATHI_BROWSER_CHANNEL;
+  const engine = (rawEngine ?? "chromium").toLowerCase() as BrowserEngine;
+  if (!BROWSER_ENGINES.includes(engine)) {
+    throw new Error(
+      `Unknown browser "${rawEngine}". Use one of: ${BROWSER_ENGINES.join(", ")} ` +
+        `(driver option "browser" or ORGSAATHI_BROWSER).`,
+    );
+  }
+  let channel: BrowserChannel | undefined;
+  if (rawChannel) {
+    channel = rawChannel.toLowerCase() as BrowserChannel;
+    if (!BROWSER_CHANNELS.includes(channel)) {
+      throw new Error(
+        `Unknown browser channel "${rawChannel}". Use one of: ${BROWSER_CHANNELS.join(", ")} ` +
+          `(driver option "channel" or ORGSAATHI_BROWSER_CHANNEL), or omit it for the bundled Chromium.`,
+      );
+    }
+    if (engine !== "chromium") {
+      throw new Error(
+        `Browser channel "${channel}" only works with the chromium engine, not ${engine}. ` +
+          `Remove the channel, or set the browser to chromium.`,
+      );
+    }
+  }
+  return { engine, channel, explicit: Boolean(rawEngine || rawChannel) };
+}
 
 export interface PlaywrightUiDriverOptions {
   /** Org base URL, e.g. https://example.my.salesforce.com (no trailing slash needed). */
@@ -24,9 +90,27 @@ export interface PlaywrightUiDriverOptions {
   /** Directory for failure screenshots. Default: ./orgsaathi-screenshots */
   screenshotDir?: string;
   headless?: boolean;
+  /**
+   * Browser engine to launch. Default "chromium" (or ORGSAATHI_BROWSER).
+   * Install an engine once with `npx playwright install firefox` /
+   * `npx playwright install webkit`. An explicitly requested engine is
+   * never silently replaced with another browser: launch fails with a
+   * plain-language error when it is missing.
+   */
+  browser?: BrowserEngine;
+  /**
+   * Branded Chromium channel ("chrome" for Google Chrome, "msedge" for
+   * Microsoft Edge) instead of the bundled Chromium. Chromium only.
+   * Defaults to ORGSAATHI_BROWSER_CHANNEL when set.
+   */
+  channel?: BrowserChannel;
   /** Per-action timeout in ms. Default 15000. */
   timeoutMs?: number;
-  /** Explicit Chromium executable; overrides bundled Chromium discovery. */
+  /**
+   * Explicit browser executable; overrides bundled discovery. For the
+   * chromium engine ORGSAATHI_CHROMIUM_PATH is honoured when this is
+   * unset; for Firefox/WebKit the path must point at that engine.
+   */
   executablePath?: string;
   /**
    * Directory for the run video (WebM). When set, the browser context
@@ -54,6 +138,28 @@ export function describeVideoError(error: unknown): string {
   return `Run video was not recorded (${detail.split("\n")[0]}). The test itself was not affected.`;
 }
 
+/** Plain-language error for a browser that could not launch. */
+export function describeBrowserLaunchError(
+  engine: BrowserEngine,
+  channel: BrowserChannel | undefined,
+  error: unknown,
+): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  const firstLine = detail.split("\n").find((line) => line.trim()) ?? detail;
+  const what = channel
+    ? `the "${channel}" channel (branded Chromium)`
+    : `the ${engine} browser engine`;
+  const missingDeps = /missing dependencies|host system is missing/i.test(detail);
+  const hint = channel
+    ? `Install ${channel === "chrome" ? "Google Chrome" : "Microsoft Edge"} on this machine, ` +
+      `or remove the channel to use the bundled Chromium (npx playwright install chromium).`
+    : missingDeps
+      ? `The ${engine} browser is downloaded but this machine is missing system libraries for it. ` +
+        `Run \`npx playwright install-deps ${engine}\` once (needs administrator rights), then run again.`
+      : `Install it once with \`npx playwright install ${engine}\`, then run again.`;
+  return `Could not launch ${what}: ${firstLine} ${hint}`;
+}
+
 function interpolate(template: string, values: Record<string, string>): string {
   return template.replace(/\{([A-Za-z0-9_]+)\}/g, (match, name: string) =>
     name in values ? values[name]! : match,
@@ -77,7 +183,8 @@ export function defaultScreenUrl(
 }
 
 /**
- * Runner UiDriver backed by Playwright Chromium.
+ * Runner UiDriver backed by Playwright (Chromium by default; Firefox
+ * and WebKit selectable through the browser option).
  *
  * Fields are found by accessible label (metadata-first: the step stores
  * object + field API name, and label variants such as "Lead Status" and
@@ -86,6 +193,7 @@ export function defaultScreenUrl(
  */
 export class PlaywrightUiDriver implements UiDriver {
   readonly #options: PlaywrightUiDriverOptions;
+  readonly #selection: ReturnType<typeof resolveBrowserSelection>;
   #browser?: Browser;
   #context?: BrowserContext;
   #page?: Page;
@@ -96,6 +204,24 @@ export class PlaywrightUiDriver implements UiDriver {
 
   constructor(options: PlaywrightUiDriverOptions = {}) {
     this.#options = options;
+    // Validate eagerly so a bad browser/channel fails at setup with a
+    // clear message, not halfway through a run.
+    this.#selection = resolveBrowserSelection(options);
+  }
+
+  /** Browser engine this driver launches (chromium unless requested). */
+  get browserEngine(): BrowserEngine {
+    return this.#selection.engine;
+  }
+
+  /** Branded Chromium channel in use, when one was requested. */
+  get browserChannel(): BrowserChannel | undefined {
+    return this.#selection.channel;
+  }
+
+  /** Launched browser version; set after launch(), cleared on close(). */
+  get browserVersion(): string | undefined {
+    return this.#browser?.version();
   }
 
   /** Path of the recorded run video; set after close() when recording worked. */
@@ -121,24 +247,41 @@ export class PlaywrightUiDriver implements UiDriver {
   async launch(): Promise<void> {
     if (this.#browser) return;
     const headless = this.#options.headless ?? true;
+    const { engine, channel, explicit } = this.#selection;
+    const browserType: BrowserType = { chromium, firefox, webkit }[engine];
     const executablePath =
-      this.#options.executablePath ?? process.env.ORGSAATHI_CHROMIUM_PATH;
+      this.#options.executablePath ??
+      (engine === "chromium" ? process.env.ORGSAATHI_CHROMIUM_PATH : undefined);
     try {
-      this.#browser = await chromium.launch({ headless, executablePath });
-    } catch (bundledError) {
-      // Fall back to a system Chrome/Chromium install when the bundled
-      // browser is unavailable (for example, download blocked).
+      this.#browser = await browserType.launch({
+        headless,
+        executablePath,
+        ...(channel ? { channel } : {}),
+      });
+    } catch (launchError) {
+      // Only the default (nothing requested) Chromium launch may fall
+      // back to a system Chrome/Chromium/Edge install, for example
+      // when the bundled download is unavailable. An explicitly
+      // requested engine, channel, or executable must fail loudly:
+      // silently running a different browser would fake the result.
+      const mayFallBack =
+        engine === "chromium" && !explicit && !executablePath;
+      if (!mayFallBack) {
+        throw new Error(describeBrowserLaunchError(engine, channel, launchError));
+      }
       let launched = false;
-      for (const channel of ["chrome", "chromium", "msedge"]) {
+      for (const fallbackChannel of ["chrome", "chromium", "msedge"]) {
         try {
-          this.#browser = await chromium.launch({ headless, channel });
+          this.#browser = await chromium.launch({ headless, channel: fallbackChannel });
           launched = true;
           break;
         } catch {
           // try next channel
         }
       }
-      if (!launched) throw bundledError;
+      if (!launched) {
+        throw new Error(describeBrowserLaunchError(engine, channel, launchError));
+      }
     }
     await this.#openContext();
     this.#page!.setDefaultTimeout(this.#options.timeoutMs ?? 15000);
@@ -915,7 +1058,7 @@ export class PlaywrightUiDriver implements UiDriver {
   }
 
   async #fieldLocator(
-    step: { object?: string; field?: string; label?: string },
+    step: { object?: string; field?: string; label?: string; fieldLabel?: string },
     options: { allowText?: boolean } = {},
   ): Promise<Locator> {
     const selector = (step as { selector?: string }).selector;
@@ -944,19 +1087,10 @@ export class PlaywrightUiDriver implements UiDriver {
         }
       }
     }
-    if (options.allowText) {
-      for (const label of labels) {
-        const locator = this.#root().getByText(label, { exact: true }).first();
-        try {
-          await locator.waitFor({ state: "visible", timeout: perTry });
-          return locator;
-        } catch {
-          // try next variant
-        }
-      }
-    }
     // Visualforce/Aura fallback: a visible label whose row/cell holds
-    // the input (labelCol/dataCol tables, Aura form elements).
+    // the input (labelCol/dataCol tables, Aura form elements). This
+    // runs before the plain-text fallback so readField returns the
+    // input's value, not the label's own text.
     for (const label of labels) {
       const labelEl = this.#root().locator("label, .labelCol, .slds-form-element__label")
         .filter({ hasText: label }).first();
@@ -970,6 +1104,17 @@ export class PlaywrightUiDriver implements UiDriver {
       if (forId) {
         const byId = this.#root().locator(`[id="${forId.replace(/"/g, "")}"]`).first();
         if (await byId.isVisible().catch(() => false)) return byId;
+      }
+    }
+    if (options.allowText) {
+      for (const label of labels) {
+        const locator = this.#root().getByText(label, { exact: true }).first();
+        try {
+          await locator.waitFor({ state: "visible", timeout: perTry });
+          return locator;
+        } catch {
+          // try next variant
+        }
       }
     }
     throw new Error(

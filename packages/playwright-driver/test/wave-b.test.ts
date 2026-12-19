@@ -142,6 +142,17 @@ after(async () => {
   await driver.close();
 });
 
+/**
+ * Reset to a fresh copy of the fixture page. A bare second setContent
+ * replaces the DOM without re-running the page script, which silently
+ * drops the fixture's event listeners (lookup results, related-list
+ * button) — navigating via about:blank forces a real document load.
+ */
+async function resetPage(): Promise<void> {
+  await driver.page.goto("about:blank");
+  await driver.page.setContent(PAGE);
+}
+
 function skipIfNoBrowser(t: { skip: (message: string) => void }): boolean {
   if (launchError) {
     t.skip(`browser unavailable: ${launchError.message.split("\n")[0]}`);
@@ -152,14 +163,14 @@ function skipIfNoBrowser(t: { skip: (message: string) => void }): boolean {
 
 test("lookup selects exact and contains matches, errors list options", async (t) => {
   if (skipIfNoBrowser(t)) return;
-  await driver.page.setContent(PAGE);
+  await resetPage();
   await driver.lookup({
     type: "ui.lookup", object: "Contact", field: "AccountId",
     fieldLabel: "Account Name", value: "Beta Inc", searchText: "Beta",
   } as never);
   assert.equal(await driver.page.locator("#account").inputValue(), "Beta Inc");
 
-  await driver.page.setContent(PAGE);
+  await resetPage();
   await assert.rejects(
     () => driver.lookup({
       type: "ui.lookup", object: "Contact", field: "AccountId",
@@ -168,7 +179,7 @@ test("lookup selects exact and contains matches, errors list options", async (t)
     /matches 2 results.*Acme Corp.*Acme Ltd/,
   );
 
-  await driver.page.setContent(PAGE);
+  await resetPage();
   await assert.rejects(
     () => driver.lookup({
       type: "ui.lookup", object: "Contact", field: "AccountId",
@@ -180,7 +191,7 @@ test("lookup selects exact and contains matches, errors list options", async (t)
 
 test("extended UI actions work on a real page", async (t) => {
   if (skipIfNoBrowser(t)) return;
-  await driver.page.setContent(PAGE);
+  await resetPage();
   const act = (request: Record<string, unknown>) => driver.performUiAction(request as never);
 
   const related = await act({ action: "relatedListAssertRow", relatedList: "Contacts", rowText: "Acme Corp" });
@@ -255,7 +266,7 @@ test("extended UI actions work on a real page", async (t) => {
 
 test("frame switch reaches Visualforce-style label pairing inside an iframe", async (t) => {
   if (skipIfNoBrowser(t)) return;
-  await driver.page.setContent(PAGE);
+  await resetPage();
   await driver.performUiAction({ action: "frameSwitch", frame: "vf-frame" } as never);
   await driver.setField({
     type: "ui.setField", field: "OrderNumber__c", label: "Order Number", value: "ORD-1",

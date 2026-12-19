@@ -5,3 +5,6 @@ export * from './store.js';
 export * from './demo.js';
 export * from './schedule.js';
 export * from './team.js';
+export * from './guards.js';
+export * from './persona.js';
+export * from './analytics.js';

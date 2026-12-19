@@ -266,6 +266,19 @@ export function stepWording(step: Step): string {
       return `Repeat ${step.times} times`;
     case 'control.tryCatch':
       return 'Try steps, with recovery steps on failure';
+    case 'api.httpCheck':
+      return step.bodyContains
+        ? `Check ${step.method ?? 'GET'} ${step.url} returns ${step.expectedStatus ?? 200} and contains "${step.bodyContains}"`
+        : `Check ${step.method ?? 'GET'} ${step.url} returns ${step.expectedStatus ?? 200}`;
+    case 'assert.emailReceived': {
+      const criteria = [
+        step.subjectContains ? `subject contains "${step.subjectContains}"` : '',
+        step.fromContains ? `from contains "${step.fromContains}"` : '',
+        step.toContains ? `to contains "${step.toContains}"` : '',
+        step.bodyContains ? `body contains "${step.bodyContains}"` : '',
+      ].filter(Boolean);
+      return `Check an email was received (${criteria.join(', ')})`;
+    }
     default: {
       const exhaustive: never = step;
       return String((exhaustive as Step).type);

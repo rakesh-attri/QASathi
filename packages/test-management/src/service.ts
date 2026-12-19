@@ -45,6 +45,15 @@ export interface ServiceOptions {
   actor?: Actor;
 }
 
+export interface SchedulerTickResult {
+  /** Tick time, ISO timestamp. */
+  at: string;
+  dueScheduleIds: string[];
+  createdCycles: Cycle[];
+  /** One entry per notify call; failures are reported, not thrown. */
+  notifications: Array<{ cycleId: string; scheduleId: string; ok: boolean; error?: string }>;
+}
+
 let counter = 0;
 function defaultId(prefix: string): string {
   counter += 1;
@@ -513,18 +522,61 @@ export class TestManagementService {
   runDueSchedules(at: Date = this.now()): Cycle[] {
     const created: Cycle[] = [];
     for (const schedule of this.dueSchedules(at)) {
-      const dateLabel = at.toISOString().slice(0, 10);
-      created.push(this.createCycle({
-        planId: schedule.planId,
-        name: `${schedule.name} ${dateLabel}`,
-        environment: schedule.environment,
-        scheduleId: schedule.id,
-      }));
-      schedule.lastRunAt = at.toISOString();
-      schedule.nextRunAt = nextRunAt(schedule, at).toISOString();
-      schedule.updatedAt = this.stamp();
+      created.push(...this.runDueSchedulesFor(schedule, at));
     }
     return created;
+  }
+
+  /**
+   * One daemon-less scheduler tick: create cycles for every due
+   * schedule and report what happened. The host calls this on a
+   * timer (desktop), from cron/CI (CLI `cycle due`), or on startup —
+   * OrgSaathi itself runs no background daemon. `notify` is called
+   * once per created cycle (for example to send a webhook); a notify
+   * failure is collected in the result, never thrown, so one broken
+   * receiver cannot stop the remaining schedules.
+   */
+  async runSchedulerTick(
+    at: Date = this.now(),
+    notify?: (cycle: Cycle, schedule: Schedule) => Promise<void> | void,
+  ): Promise<SchedulerTickResult> {
+    const due = this.dueSchedules(at);
+    const created: Cycle[] = [];
+    const notifications: SchedulerTickResult['notifications'] = [];
+    for (const schedule of due) {
+      const [cycle] = this.runDueSchedulesFor(schedule, at);
+      if (!cycle) continue;
+      created.push(cycle);
+      if (notify) {
+        try {
+          await notify(cycle, schedule);
+          notifications.push({ cycleId: cycle.id, scheduleId: schedule.id, ok: true });
+        } catch (error) {
+          notifications.push({
+            cycleId: cycle.id,
+            scheduleId: schedule.id,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }
+    return { at: at.toISOString(), dueScheduleIds: due.map((s) => s.id), createdCycles: created, notifications };
+  }
+
+  private runDueSchedulesFor(schedule: Schedule, at: Date): Cycle[] {
+    if (!isScheduleDue(schedule, at)) return [];
+    const dateLabel = at.toISOString().slice(0, 10);
+    const cycle = this.createCycle({
+      planId: schedule.planId,
+      name: `${schedule.name} ${dateLabel}`,
+      environment: schedule.environment,
+      scheduleId: schedule.id,
+    });
+    schedule.lastRunAt = at.toISOString();
+    schedule.nextRunAt = nextRunAt(schedule, at).toISOString();
+    schedule.updatedAt = this.stamp();
+    return [cycle];
   }
 
   /**

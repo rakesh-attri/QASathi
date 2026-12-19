@@ -13,6 +13,15 @@ import {
   type ConnectOptions,
   type TokenStorage,
 } from './services/salesforce-service';
+import {
+  AdminGuardsService,
+  type GuardTarget,
+} from './services/admin-guards-service';
+import { AuditService, defectAuditEntries } from './services/audit-service';
+import { DataFactoryService } from './services/data-factory-service';
+import { JiraConfigService } from './services/jira-config-service';
+import type { AdminGuardsState, JiraStoredConfig } from './services/studio-service';
+import { enforceRunGuards, registerWave2aIpc } from './wave2a-ipc';
 
 export type IpcResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -124,9 +133,99 @@ export function registerServiceIpc(deps?: { startCapture?: (url: string) => Prom
     metadata.seedDemo(demoMetadataObjects);
   }
 
+  /* Wave 2A services: audit log, admin guards, data factory, Jira.
+     All project-scoped; getters resolve the open project lazily. */
+  const audit = new AuditService({
+    projectRoot: () => studioRef?.projectRoot() ?? null,
+  });
+  const guards = new AdminGuardsService({
+    store: () => studioRef?.section<AdminGuardsState | null>('adminGuards') ?? null,
+  });
+  const dataFactory = new DataFactoryService({
+    connection: () => salesforce.dataFactoryApi(),
+    projectRoot: () => studioRef?.projectRoot() ?? null,
+  });
+  const jira = new JiraConfigService({
+    store: () => studioRef?.section<JiraStoredConfig | null>('jira') ?? null,
+    cipher: {
+      available: () => safeStorage.isEncryptionAvailable(),
+      encrypt: (plain) => safeStorage.encryptString(plain).toString('base64'),
+      decrypt: (cipherText) =>
+        safeStorage.decryptString(Buffer.from(cipherText, 'base64')),
+    },
+  });
+
+  /** Native production-confirmation dialog (admin guards). */
+  const confirmProduction = async (
+    target: GuardTarget,
+    action: string,
+  ): Promise<boolean> => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    const orgLabel = target.name?.trim() || target.instanceUrl || 'this org';
+    const options = {
+      type: 'warning' as const,
+      title: 'Production org guard',
+      message: `${orgLabel} is a production org.`,
+      detail:
+        `This project's admin guards ask before OrgSaathi will ${action} against ` +
+        'production. Continue only if this is the org you intend to touch.',
+      buttons: ['Cancel', 'Continue'],
+      defaultId: 0,
+      cancelId: 0,
+    };
+    const result = win
+      ? await dialog.showMessageBox(win, options)
+      : await dialog.showMessageBox(options);
+    return result.response === 1;
+  };
+
+  const activeTarget = (): GuardTarget | null => {
+    const status = salesforce.status();
+    if (!status.connected) return null;
+    const active = studioRef?.personas()?.list().find((persona) => persona.active);
+    return {
+      ...(active ? { name: active.name } : {}),
+      ...(status.instanceUrl ? { instanceUrl: status.instanceUrl } : {}),
+      ...(status.environment ? { environment: status.environment } : {}),
+    };
+  };
+
+  const personaTarget = (personaId: string): GuardTarget => {
+    const summary = studioRef?.personas()?.summary(personaId);
+    if (!summary) throw new Error('That connection no longer exists.');
+    return {
+      name: summary.name,
+      ...(summary.instanceUrl ? { instanceUrl: summary.instanceUrl } : {}),
+      environment: summary.environment,
+    };
+  };
+
   const studio = registerStudioIpc({
     salesforce,
-    onPersonaActivated: () => metadata.autoFetch(),
+    onPersonaActivated: () => {
+      metadata.autoFetch();
+      const target = activeTarget();
+      void audit.appendBestEffort({
+        action: 'org.connected',
+        detail: `Connected to ${target?.name ?? 'Salesforce org'}${target?.instanceUrl ? ` (${target.instanceUrl})` : ''}.`,
+        entityType: 'member',
+        entityId: target?.name ?? 'connection',
+        ...(target?.instanceUrl ? { org: target.instanceUrl } : {}),
+      });
+    },
+    onBeforePersonaActivate: async (persona) => {
+      await guards.enforce(
+        {
+          name: persona.name,
+          ...(persona.instanceUrl ? { instanceUrl: persona.instanceUrl } : {}),
+          environment: persona.environment,
+        },
+        { action: 'connect', confirm: confirmProduction },
+      );
+    },
+    onTestChanged: (action, detail, entityId) => {
+      void audit.appendBestEffort({ action, detail, entityType: 'suite', entityId });
+    },
     onProjectOpened: (personas) => {
       // Adopt the project's active connection sign-in, if saved, and
       // fetch its metadata in the background.
@@ -151,14 +250,48 @@ export function registerServiceIpc(deps?: { startCapture?: (url: string) => Prom
 
   ipcMain.handle(
     'salesforce:connect',
-    (_event, options: ConnectOptions & { name?: string }) =>
+    (_event, options: ConnectOptions & { name?: string; confirmProduction?: boolean }) =>
     toResult(async () => {
       requireProject();
+      const connectionName = options.name?.trim() || 'Salesforce Org';
+      // Production guard first: confirm before the browser opens.
+      // The allowed-orgs list can only be checked after sign-in,
+      // when the instance URL is known.
+      await guards.enforce(
+        { name: connectionName, environment: options.environment },
+        {
+          action: 'connect',
+          ...(options.confirmProduction ? { confirmProduction: true } : {}),
+          confirm: confirmProduction,
+        },
+      );
       const status = await salesforce.connect(options);
+      try {
+        await guards.enforce(
+          {
+            name: connectionName,
+            ...(status.instanceUrl ? { instanceUrl: status.instanceUrl } : {}),
+            ...(status.environment ? { environment: status.environment } : {}),
+          },
+          { action: 'connect', skipProdConfirm: true },
+        );
+      } catch (error) {
+        // Not an allowed org: drop the session, save nothing.
+        salesforce.disconnect();
+        metadata.clear();
+        throw error;
+      }
       const connection = salesforce.currentConnection();
       if (connection) {
-        studio.personas()?.upsert(options.name?.trim() || 'Salesforce Org', connection);
+        studio.personas()?.upsert(connectionName, connection);
       }
+      await audit.appendBestEffort({
+        action: 'org.connected',
+        detail: `Connected to ${connectionName}${status.instanceUrl ? ` (${status.instanceUrl})` : ''}.`,
+        entityType: 'member',
+        entityId: connectionName,
+        ...(status.instanceUrl ? { org: status.instanceUrl } : {}),
+      });
       // Metadata is the heart of capture: fetch it right after login,
       // in the background, with progress streamed to the renderer.
       metadata.autoFetch();
@@ -167,9 +300,19 @@ export function registerServiceIpc(deps?: { startCapture?: (url: string) => Prom
   );
   ipcMain.handle('salesforce:status', () => toResult(() => salesforce.status()));
   ipcMain.handle('salesforce:disconnect', () =>
-    toResult(() => {
+    toResult(async () => {
+      const target = activeTarget();
       const status = salesforce.disconnect();
       metadata.clear();
+      if (target) {
+        await audit.appendBestEffort({
+          action: 'org.disconnected',
+          detail: `Disconnected from ${target.name ?? 'Salesforce org'}${target.instanceUrl ? ` (${target.instanceUrl})` : ''}.`,
+          entityType: 'member',
+          entityId: target.name ?? 'connection',
+          ...(target.instanceUrl ? { org: target.instanceUrl } : {}),
+        });
+      }
       return status;
     }),
   );
@@ -180,12 +323,29 @@ export function registerServiceIpc(deps?: { startCapture?: (url: string) => Prom
     toResult(() => { requireProject(); return salesforce.describeObject(objectApiName); }),
   );
   ipcMain.handle('project:open', () => toResult(() => { requireProject(); return project.open(); }));
-  ipcMain.handle('project:save', (_event, testCase: TestCase, path?: string) =>
-    toResult(() => { requireProject(); return project.save(testCase, path); }),
+  ipcMain.handle('project:save', (_event, testCase: TestCase, savePath?: string) =>
+    toResult(async () => {
+      requireProject();
+      const saved = await project.save(testCase, savePath);
+      if (saved) {
+        await audit.appendBestEffort({
+          action: 'test.saved',
+          detail: `Test saved: ${testCase.name} (${saved.path}).`,
+          entityType: 'suite',
+          entityId: testCase.name,
+        });
+      }
+      return saved;
+    }),
   );
   registerTestManagementIpc({
     load: () => studio.testManagementLoad(),
     save: (state) => studio.testManagementSave(state),
+    onSave: (before, after) => {
+      for (const entry of defectAuditEntries(before, after)) {
+        void audit.appendBestEffort(entry);
+      }
+    },
   });
   ipcMain.handle('capture:open-org', (_event, targetPath?: string) =>
     toResult(async () => {
@@ -205,8 +365,51 @@ export function registerServiceIpc(deps?: { startCapture?: (url: string) => Prom
       return { opened: true };
     }),
   );
-  registerRunnerIpc(salesforce, {
+  const runner = registerRunnerIpc(salesforce, {
     isProjectOpen: () => studio.isOpen(),
     projectRoot: () => studio.projectRoot(),
+    beforeRun: (requests) =>
+      enforceRunGuards(
+        { guards, activeTarget, confirmProduction },
+        requests.map((request) => request.testCase),
+        {
+          ...(requests.some((request) => request.confirmProduction)
+            ? { confirmProduction: true }
+            : {}),
+        },
+      ),
+    onRecordFinished: async (record, kind) => {
+      await audit.appendBestEffort({
+        action: 'run.finished',
+        detail:
+          `${kind === 'run' ? 'Run' : kind === 'multi-org' ? 'Multi-org run' : `${kind} session`} ` +
+          `of "${record.testName}" ${record.status}: ${record.summary.passed} passed, ` +
+          `${record.summary.failed} failed, ${record.summary.skipped} skipped` +
+          `${record.connection ? ` on ${record.connection}` : ''}.`,
+        entityType: 'run',
+        entityId: record.id,
+        ...(record.instanceUrl ? { org: record.instanceUrl } : {}),
+      });
+    },
+    sessionForTarget: async (target) => {
+      if (!target.personaId) return salesforce.runnerSession();
+      const personas = studio.personas();
+      if (!personas) return null;
+      const connection = personas.connectionFor(target.personaId);
+      return salesforce.sessionForConnection(connection, (rotated) =>
+        personas.updateConnection(target.personaId as string, rotated),
+      );
+    },
+  });
+  registerWave2aIpc({
+    isProjectOpen: () => studio.isOpen(),
+    guards,
+    audit,
+    dataFactory,
+    jira,
+    runner,
+    activeTarget,
+    personaTarget,
+    confirmProduction,
   });
 }

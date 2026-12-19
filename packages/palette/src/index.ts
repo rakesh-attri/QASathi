@@ -1272,6 +1272,44 @@ export const STEP_TYPES: readonly StepTypeDefinition[] = [
     ],
     status: 'available',
   },
+
+  // ---- Wave 2B: external API and email checks ------------------------
+  {
+    id: 'api.httpCheck',
+    label: 'External API Check',
+    category: 'Utility',
+    description:
+      'Check an external HTTP API (not Salesforce): send a read-only GET or HEAD request and check the status code and body text.',
+    parameters: [
+      p('url', 'string', true, 'Full http:// or https:// address to check; may contain {Variable} references.'),
+      p('method', 'string', false, "Request method: 'GET' (default) or 'HEAD'. Read-only checks only."),
+      p('expectedStatus', 'number', false, 'Expected HTTP status code, 100-599. Defaults to 200.'),
+      p('bodyContains', 'string', false, 'Text the response body must contain (GET only).'),
+      p('bodyNotContains', 'string', false, 'Text the response body must not contain (GET only).'),
+      p('headers', 'field-values', false, 'Request headers, header name to value. Use {Variable} references for values set at run time; never store secret values in the test file.'),
+      p('output', 'output-mapping', false, 'Map "status" or "body" to variables.'),
+      p('timeoutMs', 'number', false, 'Request time limit in milliseconds (default 15000).'),
+    ],
+    status: 'available',
+  },
+  {
+    id: 'assert.emailReceived',
+    label: 'Assert Email Received',
+    category: 'Assert',
+    description:
+      'Check an email arrived in a mail source (maildir folder, folder of .eml files, or a single .eml/.mbox file). Give at least one of subject, from, to, or body contains.',
+    parameters: [
+      p('source', 'string', true, 'Maildir, folder, .eml, or .mbox path, relative to the project folder.'),
+      p('subjectContains', 'string', false, 'Text the subject must contain. At least one contains criterion is required.'),
+      p('fromContains', 'string', false, 'Text the sender must contain. At least one contains criterion is required.'),
+      p('toContains', 'string', false, 'Text the recipient must contain. At least one contains criterion is required.'),
+      p('bodyContains', 'string', false, 'Text the body must contain. At least one contains criterion is required.'),
+      p('output', 'output-mapping', false, 'Map "subject", "from", "to", "date", or "body" to variables.'),
+      p('timeoutMs', 'number', false, 'How long to keep polling for the email. Default 0 (check once).'),
+      p('pollIntervalMs', 'number', false, 'Delay between polls when timeoutMs is above 0. Default 1000.'),
+    ],
+    status: 'available',
+  },
 ];
 
 /** Look up one step type definition by id. */

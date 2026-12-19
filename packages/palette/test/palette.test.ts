@@ -114,6 +114,7 @@ const EXPECTED_LABELS: Record<string, string[]> = {
     'Assert Matches Pattern',
     'Assert Empty',
     'Assert Not Empty',
+    'Assert Email Received',
   ],
   Utility: [
     'Comment',
@@ -122,6 +123,7 @@ const EXPECTED_LABELS: Record<string, string[]> = {
     'Custom JavaScript',
     'Wait',
     'Call Test',
+    'External API Check',
   ],
 };
 
@@ -200,10 +202,12 @@ describe('step palette', () => {
       'ui.lookup',
       'ui.setField',
       'api.soql',
+      'api.httpCheck',
+      'assert.emailReceived',
     ]) {
       assert.equal(getStepType(id)?.status, 'available', id);
     }
-    assert.equal(STEP_TYPES.length, 102);
+    assert.equal(STEP_TYPES.length, 104);
     assert.ok(STEP_TYPES.every((definition) => definition.status === 'available'));
   });
 
@@ -245,5 +249,54 @@ describe('step palette', () => {
     assert.equal(convert?.status, 'available');
     assert.deepEqual(convert?.parameters.map((x) => x.name), ['leadId', 'createOpportunity', 'output']);
     assert.equal(getStepType('nope.nope'), undefined);
+  });
+
+  test('external API and email check schemas match the core validator', () => {
+    // Core requires only `url` for api.httpCheck and only `source` for
+    // assert.emailReceived (plus at least one email criterion, which
+    // the parameter descriptions state). Every other core field is
+    // optional, so the palette must not mark any of them required.
+    const http = getStepType('api.httpCheck');
+    assert.equal(http?.category, 'Utility');
+    assert.deepEqual(
+      http?.parameters.map((parameter) => [parameter.name, parameter.type, parameter.required]),
+      [
+        ['url', 'string', true],
+        ['method', 'string', false],
+        ['expectedStatus', 'number', false],
+        ['bodyContains', 'string', false],
+        ['bodyNotContains', 'string', false],
+        ['headers', 'field-values', false],
+        ['output', 'output-mapping', false],
+        ['timeoutMs', 'number', false],
+      ],
+    );
+    assert.match(
+      http?.parameters.find((parameter) => parameter.name === 'method')?.description ?? '',
+      /GET.*HEAD/,
+    );
+
+    const email = getStepType('assert.emailReceived');
+    assert.equal(email?.category, 'Assert');
+    assert.deepEqual(
+      email?.parameters.map((parameter) => [parameter.name, parameter.type, parameter.required]),
+      [
+        ['source', 'string', true],
+        ['subjectContains', 'string', false],
+        ['fromContains', 'string', false],
+        ['toContains', 'string', false],
+        ['bodyContains', 'string', false],
+        ['output', 'output-mapping', false],
+        ['timeoutMs', 'number', false],
+        ['pollIntervalMs', 'number', false],
+      ],
+    );
+    for (const name of ['subjectContains', 'fromContains', 'toContains', 'bodyContains']) {
+      assert.match(
+        email?.parameters.find((parameter) => parameter.name === name)?.description ?? '',
+        /At least one contains criterion is required/,
+        name,
+      );
+    }
   });
 });

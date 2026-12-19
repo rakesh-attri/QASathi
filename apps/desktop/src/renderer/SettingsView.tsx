@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AdminGuardsPanel, AuditLogPanel, JiraConfigPanel } from './StudioPanels';
 
 /**
  * Settings screen + Environment Profiles editor (P1 completion).
@@ -349,6 +350,10 @@ export default function SettingsView({
           </div>
         )}
       </section>
+
+      <AdminGuardsPanel />
+      <JiraConfigPanel />
+      <AuditLogPanel />
     </main>
   );
 }

@@ -1,0 +1,19 @@
+/* Run mode selector, debug controls, multi-org run (checklist pane). */
+.run-mode-panel { padding: 10px; border-top: 1px solid var(--border, #d8e2e0); font-size: 12.5px; }
+.run-mode-row { display: flex; align-items: center; gap: 8px; }
+.run-mode-label { font-weight: 600; }
+.run-mode-selector { display: inline-flex; border: 1px solid var(--border-input, #c3d2cf); border-radius: 8px; overflow: hidden; }
+.run-mode-selector button { padding: 5px 12px; background: var(--card, #fff); color: var(--text, #14201e); cursor: pointer; }
+.run-mode-selector button.active { background: var(--primary, #0f766e); color: #fff; font-weight: 600; }
+.run-mode-selector button:disabled { opacity: 0.55; cursor: default; }
+.run-mode-hint { margin: 6px 0 0; }
+.debug-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.debug-controls .btn { padding: 5px 9px; font-size: 12px; }
+.debug-state { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; color: var(--text, #14201e); }
+.multi-org { margin-top: 12px; border-top: 1px solid var(--border, #d8e2e0); padding-top: 10px; }
+.multi-org-personas { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.multi-org-env { color: var(--muted, #52635f); margin-left: 6px; font-size: 11.5px; }
+.multi-org-results { margin-top: 8px; }
+.multi-org-results ul { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.exec-screenshot-error { display: block; color: #b45309; margin-top: 2px; font-size: 12px; }
+.exec-export-actions { display: inline-flex; gap: 8px; }

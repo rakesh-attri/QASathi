@@ -137,3 +137,141 @@ Pair CODEOWNERS with branch protection on `main` (require review
 from code owners + passing validation) and the role model above:
 repository rules decide who *can* merge, app roles decide who *does*
 what day to day, and the audit log records it.
+
+## Git helpers (library)
+
+The flow above is available as a library from the node entry point,
+so the desktop app and CLI offer the same operations with readable
+errors instead of raw git output:
+
+```ts
+import {
+  initGitProject, gitProjectStatus,
+  commitGitProject, pullGitProject, pushGitProject,
+} from '@orgsaathi/test-management/node';
+
+await initGitProject(projectDir);          // idempotent; writes .gitignore once
+const status = await gitProjectStatus(projectDir); // branch, clean, changed files, ahead/behind
+await commitGitProject(projectDir, 'Add lead conversion test');
+await pullGitProject(projectDir);          // --ff-only; refuses a dirty tree
+await pushGitProject(projectDir);
+```
+
+- Pull is fast-forward only: shared test projects never silently
+  create merge commits. Divergence and conflicts surface as readable
+  errors telling the user to resolve in git.
+- Committing with no changes, pulling with uncommitted work, or
+  pushing with no remote configured all fail with a plain-language
+  reason and the next step.
+- Remote URLs are redacted (`https://***@host/...`) before they
+  appear in status or errors, because a remote URL can embed a
+  credential.
+- The generated `.gitignore` covers credentials (`*.key`, `*.pem`,
+  `.env`), dependencies, and run artifacts; an existing `.gitignore`
+  is never overwritten.
+
+## Audit log file (JSONL)
+
+Alongside the in-state audit log, the same entries can live in an
+append-only JSONL file next to the project — one entry per line, so
+it merges by union in git and can be tailed or grepped:
+
+```ts
+import { AuditJsonlLog } from '@orgsaathi/test-management/node';
+
+const log = new AuditJsonlLog('audit.jsonl');
+await log.append(entry);                    // validated; append-only by design
+const entries = await log.query({ actorId: 'u-editor', action: 'defect.created' });
+```
+
+There is deliberately no update or delete method. A corrupt line
+fails loudly with its line number instead of being silently skipped,
+because a gap in an audit log matters.
+
+## Admin guards: allowed orgs and production confirm
+
+An admin can pin a project to specific orgs and require an explicit
+confirmation before anything runs against production:
+
+```ts
+import { checkOrgAllowed } from '@orgsaathi/test-management';
+
+const policy = {
+  allowedOrgs: ['Sandbox', '*.sandbox.my.salesforce.com'],
+  productionOrgs: ['Production'],
+  requireConfirmForProduction: true, // default
+};
+
+// Before a run; throws OrgGuardError with a readable reason.
+checkOrgAllowed(policy, { name: 'Sandbox', instanceUrl }, { confirmProduction: false });
+```
+
+- The allow-list matches org name, org id, or instance host
+  (case-insensitive; `*.` entries match subdomains). Empty list means
+  no restriction.
+- Production detection: explicit flag first, then `productionOrgs`,
+  then host heuristics — sandbox/scratch hosts are not production,
+  any other `salesforce.com` host is treated as production so the
+  guard errs on the safe side.
+- Production requires the confirm flag, which the host sets only
+  after the user confirms in the UI or passes a CLI flag. The policy
+  itself contains no secrets and can be committed with the project.
+
+## Personas (run-as verification)
+
+A persona states the profile and permission sets a test expects the
+signed-in user to have. OrgSaathi cannot switch the signed-in user by
+itself — connect as the persona's test user (or use Login As) — but a
+run can prove it is executing as the intended persona before its
+results are trusted:
+
+```ts
+import {
+  buildPersonaQueries, parseCurrentUserAccess, requirePersonaAccess,
+  personaAssertSteps,
+} from '@orgsaathi/test-management';
+
+const persona = {
+  id: 'sales-rep', name: 'Sales Rep', username: 'rep@example.com',
+  profileName: 'Sales User',
+  permissionSets: ['Lead_Management'],
+  forbiddenPermissionSets: ['System_Administrator'],
+};
+
+const queries = buildPersonaQueries({ username: persona.username });
+// Run queries.userQuery and queries.assignmentsQuery through the API,
+// then assert what the org reported:
+const actual = parseCurrentUserAccess(userRecords, assignmentRecords);
+requirePersonaAccess(persona, actual); // throws listing every failed check
+
+// Or prepend assertion steps (api.soql shape) so the run verifies itself:
+const steps = [...personaAssertSteps(persona), ...testSteps];
+```
+
+Forbidden permission sets matter: a test that passes only because
+the user has admin access proves nothing about the persona.
+
+## Scheduling and dashboard analytics
+
+Scheduling is daemon-less: the host calls one tick on a timer
+(desktop), from cron/CI, or on startup. The tick creates cycles for
+due schedules and can notify per cycle (for example a run-finished
+webhook); a notification failure is reported in the tick result,
+never thrown, so one broken receiver cannot stop other schedules.
+
+```ts
+const tick = await service.runSchedulerTick(new Date(), async (cycle, schedule) => {
+  await notifyRunFinished(webhookConfig, payloadFor(cycle, schedule));
+});
+// tick: { at, dueScheduleIds, createdCycles, notifications: [{ ok, error? }] }
+```
+
+Dashboard analytics are pure functions over state:
+`passRateTrend(state, { bucket: 'day' | 'week', planId? })` returns
+pass rate over time (buckets with no runs are omitted — a gap means
+nothing ran, not that everything failed), and
+`coverageByObject(state)` returns per-object case counts, executed
+share, and current pass share. Cases carry their object via
+`TestRef.objectApiName`, or the host can resolve it with the
+`objectOf` callback; unknown cases group under `Unassigned` rather
+than being guessed.

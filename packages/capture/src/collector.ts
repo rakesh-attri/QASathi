@@ -51,6 +51,22 @@ export const COLLECTOR_SCRIPT = `(() => {
     return el.getAttribute && (el.getAttribute("placeholder") || el.getAttribute("title") || "") || "";
   }
 
+  // Lightning host attributes carry identity a label snapshot loses:
+  // field-name (field API name), object-api-name (form object),
+  // label / alternative-text (host label), data-label (datatable
+  // column). Scan the composed path innermost-first for each.
+  function attrFromPath(path, name, lightningOnly) {
+    for (var i = 0; i < path.length; i++) {
+      var n = path[i];
+      if (n && n.getAttribute) {
+        if (lightningOnly && String(n.tagName || "").toLowerCase().indexOf("lightning-") !== 0) continue;
+        var v = n.getAttribute(name);
+        if (v) return v;
+      }
+    }
+    return undefined;
+  }
+
   function ancestryOf(path) {
     var names = [];
     for (var i = 0; i < path.length && names.length < 12; i++) {
@@ -88,7 +104,8 @@ export const COLLECTOR_SCRIPT = `(() => {
     var tag = String(el.tagName).toLowerCase();
     var role = el.getAttribute && el.getAttribute("role");
     return ["input", "select", "textarea", "button", "a"].indexOf(tag) >= 0 ||
-      ["button", "link", "combobox", "checkbox", "textbox", "radio", "switch", "option", "tab", "menuitem"].indexOf(role) >= 0 ||
+      ["button", "link", "combobox", "checkbox", "textbox", "radio", "switch", "option", "tab", "menuitem", "gridcell", "cell"].indexOf(role) >= 0 ||
+      (el.getAttribute && el.getAttribute("data-label")) ||
       tag.indexOf("lightning-") === 0;
   }
 
@@ -122,6 +139,10 @@ export const COLLECTOR_SCRIPT = `(() => {
       auraComponent: ancestryOf(path).filter(function (t) {
         return t.indexOf("lightning-") === 0 || t.indexOf("aura") >= 0 || t.indexOf("-") > 0;
       })[0],
+      fieldNameAttribute: attrFromPath(path, "field-name"),
+      objectApiNameAttribute: attrFromPath(path, "object-api-name"),
+      componentLabel: attrFromPath(path, "label", true) || attrFromPath(path, "alternative-text", true),
+      dataLabel: attrFromPath(path, "data-label"),
       disabled: !!target.disabled,
       readOnly: !!target.readOnly,
       options: options.length ? options : undefined

@@ -7,6 +7,8 @@ export interface BaseStep {
   disabled?: boolean;
   /** Continue with later steps when this step fails. */
   skipOnError?: boolean;
+  /** Capture a screenshot after this step and attach it to the result. */
+  captureScreenshot?: boolean;
   children?: Step[];
   [key: string]: unknown;
 }
@@ -218,8 +220,70 @@ export interface StepResult {
   /** Plain-language explanation of a failure. */
   explanation?: string;
   screenshot?: string;
+  /**
+   * Why no screenshot is attached when one was expected (a failure,
+   * a per-step capture, or screenshotEachStep): the driver provides
+   * no screenshot, returned nothing, or capture threw. The original
+   * step error is never masked by a screenshot problem.
+   */
+  screenshotError?: string;
   output?: Record<string, string>;
 }
+
+/** One email read from a mail source, for assert.emailReceived steps. */
+export interface EmailMessage {
+  subject: string;
+  from: string;
+  to: string;
+  date?: string;
+  body: string;
+  /** Where the message came from (file path or mailbox id), when known. */
+  source?: string;
+}
+
+/**
+ * A source of received email for assert.emailReceived steps. The
+ * built-in implementation reads a local maildir / folder of .eml
+ * files / single .eml or .mbox file; a host app can inject its own
+ * (for example an IMAP mailbox) through RunOptions.emailSource.
+ */
+export interface EmailSource {
+  list(): Promise<EmailMessage[]>;
+}
+
+/**
+ * How a run behaves:
+ * - "run": straight through; a failure stops the run (unless
+ *   skipOnError). This is the CI / scheduled-run mode.
+ * - "debug": pause before each step and let the caller step forward,
+ *   step backward (by replay), pause, resume, or abort. Use
+ *   createDebugSession; a bare runTestCase in debug mode only pauses
+ *   on error (through onPause) because nothing drives the stepping.
+ * - "builder": for authoring in Studio: runs continuously, captures a
+ *   screenshot after every step for the preview, and pauses on error
+ *   so the author can inspect variables and choose continue or abort.
+ */
+export type RunMode = "run" | "debug" | "builder";
+
+/** A step the engine is about to execute, handed to a debug gate. */
+export interface DebugGateInfo {
+  /** Execution-order index of this step within the attempt (0-based). */
+  index: number;
+  path: string;
+  stepId: string;
+  type: string;
+  label: string;
+  /** Variable snapshot taken before the step runs. */
+  variables: Record<string, string>;
+}
+
+/**
+ * What a debug gate decides for the step it was shown:
+ * "run" executes it, "abort" stops the run (teardown and Finally
+ * steps still run), "halt" stops immediately with no teardown or
+ * Finally steps (used internally for step-backward replay).
+ */
+export type DebugGateDecision = "run" | "abort" | "halt";
 
 export interface RunReport {
   testName: string;
@@ -230,9 +294,32 @@ export interface RunReport {
   results: StepResult[];
   summary: { total: number; passed: number; failed: number; skipped: number };
   variables: Record<string, string>;
+  /** Connection/org name this run executed against, when named. */
+  connection?: string;
+  /** Mode the run executed in. */
+  mode?: RunMode;
+  /** True when the caller stopped the run before it finished. */
+  aborted?: boolean;
 }
 
 export interface RunOptions {
+  /** Run / debug / builder semantics. Defaults to "run". See RunMode. */
+  mode?: RunMode;
+  /**
+   * Step paths (for example "2.1") or step ids to pause before.
+   * Pausing needs a driver for the pause: onBreakpoint, a debug gate,
+   * or a session from createDebugSession / createRunSession. Setting
+   * breakpoints with none of those is an error, not a silent no-op.
+   */
+  breakpoints?: string[];
+  /** Called when a breakpoint is reached; decides continue or abort. */
+  onBreakpoint?: (info: DebugGateInfo) => Promise<"continue" | "abort">;
+  /**
+   * Gate consulted before every step executes. This is the hook
+   * debug sessions are built on; most callers should use
+   * createDebugSession instead of wiring a gate by hand.
+   */
+  debugGate?: (info: DebugGateInfo) => Promise<DebugGateDecision>;
   /** Pause after a failure; onPause decides whether to continue. */
   pauseOnError?: boolean;
   onPause?: (
@@ -241,6 +328,29 @@ export interface RunOptions {
   ) => Promise<"continue" | "abort">;
   /** Continue with later steps after any failure. */
   skipOnError?: boolean;
+  /**
+   * Capture a screenshot on every step failure and attach it to the
+   * step result. Defaults to true; when capture is impossible the
+   * result carries screenshotError explaining why.
+   */
+  screenshotOnFailure?: boolean;
+  /**
+   * Capture a screenshot after every executed step (leaf steps;
+   * control headers are not captured). Defaults to true in builder
+   * mode, false otherwise. A step can also opt in on its own with
+   * captureScreenshot: true.
+   */
+  screenshotEachStep?: boolean;
+  /** Name of the connection/org this run targets, for the report. */
+  connectionName?: string;
+  /** Injectable fetch for api.httpCheck steps. Defaults to global fetch. */
+  fetch?: typeof fetch;
+  /**
+   * Mail source for assert.emailReceived steps. When absent, the
+   * step's source path is read as a local maildir / .eml folder /
+   * .eml or .mbox file.
+   */
+  emailSource?: EmailSource;
   initialVariables?: Record<string, unknown>;
   /** Read a data file's text content (CSV/JSON). Injected so tests stay in memory. */
   readFile?: (path: string) => Promise<string> | string;

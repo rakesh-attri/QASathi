@@ -31,6 +31,12 @@ test("label candidates cover object-prefixed and bare forms", () => {
     "Last Name",
     "LastName",
   ]);
+  // Lookup steps carry the metadata label; it must be tried, and the
+  // reference-field "Name" rendering is a candidate too.
+  assert.deepEqual(
+    labelCandidates({ object: "Contact", field: "AccountId", fieldLabel: "Account Name" }),
+    ["Account Name", "Contact Account Id", "Account Id", "Account", "AccountId"],
+  );
 });
 
 test("default screen URLs follow Lightning routes", () => {

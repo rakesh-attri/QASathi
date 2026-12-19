@@ -95,9 +95,18 @@ function findByLabel(labels) {
           var cellInput = cell.nextElementSibling.querySelector('input, textarea, select');
           if (cellInput) return cellInput;
         }
-        var host = labelEls[i].parentElement;
-        var input = host ? host.querySelector('input, textarea, select, button') : null;
+        // LWC labels can be direct shadow-root children: parentElement
+        // is null there, but the shadow root itself is queryable.
+        var host = labelEls[i].parentElement ||
+          (labelEls[i].getRootNode ? labelEls[i].getRootNode() : null);
+        var input = host && host.querySelector
+          ? host.querySelector('input, textarea, select, button[role="combobox"], [role="combobox"]')
+          : null;
         if (input) return input;
+        if (host && host.querySelector) {
+          var byAria = host.querySelector('[aria-label="' + labels[li] + '"]');
+          if (byAria) return byAria;
+        }
         var row = labelEls[i].closest ? labelEls[i].closest('tr, .slds-form-element') : null;
         if (row) {
           var rowInput = row.querySelector('input, textarea, select');
@@ -147,7 +156,7 @@ function readFieldValue(labels) {
   if (!labelEl) return null;
   var node = labelEl;
   for (var depth = 0; depth < 6 && node; depth++) {
-    node = node.parentElement;
+    node = node.parentElement || node.parentNode;
     if (!node) break;
     var statics = node.querySelectorAll
       ? node.querySelectorAll('lightning-output-field, .slds-form-element__static, [data-output-element-id], lightning-formatted-text, lightning-formatted-email, lightning-formatted-phone, a[href^="mailto:"]')
@@ -562,7 +571,9 @@ function performAction(req) {
 function labelCandidates(step: SetFieldStepLike): string[] {
   const out: string[] = [];
   const push = (v?: string) => {
-    if (v && !out.includes(v)) out.push(v);
+    // Captured labels can carry the required marker ("*Last Name").
+    const clean = v?.replace(/^\*\s*/, '').trim();
+    if (clean && !out.includes(clean)) out.push(clean);
   };
   push(step.label);
   push(step.fieldLabel);
@@ -575,6 +586,12 @@ function labelCandidates(step: SetFieldStepLike): string[] {
       .trim();
     push(`${step.object} ${human}`);
     push(human);
+    // Reference fields render as "<Target> Name", not "<Target> Id"
+    // (Contact.AccountId shows as "Account Name").
+    if (/ Id$/.test(human)) {
+      push(`${human.slice(0, -3)} Name`);
+      push(human.slice(0, -3));
+    }
     push(step.field);
   }
   return out;
@@ -685,6 +702,7 @@ export class ElectronUiDriver {
       ${DRIVER_PAGE_SCRIPT}
       var input = findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(step.selector ?? null)} });
       if (!input) return 'NOT_FOUND';
+      if (input.tagName === 'LABEL') return 'LABEL_ONLY';
       input.focus();
       if (input.tagName === 'SELECT') {
         var opt = [...input.options].find(o => o.text.trim() === ${JSON.stringify(step.value)} || o.value === ${JSON.stringify(step.value)});
@@ -829,15 +847,20 @@ export class ElectronUiDriver {
       `(() => { ${DRIVER_PAGE_SCRIPT} return Boolean(findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(step.selector ?? null)} })); })()`,
       `the ${labels[0] ?? step.field ?? 'lookup'} field`,
     );
-    await this.#js<string>(`(() => { try {
+    const typed = await this.#js<string>(`(() => { try {
       ${DRIVER_PAGE_SCRIPT}
       var input = findTarget({ labels: ${JSON.stringify(labels)}, selector: ${JSON.stringify(step.selector ?? null)} });
-      if (!input) return 'NOT_FOUND';
+      if (!input || input.tagName === 'LABEL') return 'NOT_FOUND';
       input.focus();
       input.click();
       setInputValue(input, ${JSON.stringify(searchText)});
       return 'TYPED';
     } catch (e) { return 'ERR ' + e.message; } })()`);
+    if (typed !== 'TYPED') {
+      throw new Error(
+        `Lookup field "${labels[0] ?? step.field ?? ''}" was found by label but has no editable input on this screen (${typed}).`,
+      );
+    }
     const timeout = this.#options.timeoutMs ?? 60_000;
     const deadline = Date.now() + Math.min(timeout, 30_000);
     let texts: string[] = [];

@@ -84,6 +84,26 @@
 .test-settings-panel h4 { margin: 14px 0 6px; font-size: 13px; }
 .variables-table td { vertical-align: top; }
 
+/* Palette sits on the left without dimming the checklist, so tiles
+   can be dragged onto steps; click-to-add still works. */
+.builder-overlay.palette-overlay {
+  background: transparent;
+  justify-content: flex-start;
+  pointer-events: none;
+}
+.builder-overlay.palette-overlay .builder { pointer-events: auto; }
+.palette-tile { cursor: grab; }
+.palette-tile:active { cursor: grabbing; }
+
+.step-group-check { flex: none; margin-right: 2px; cursor: pointer; }
+.step-row.checked-step { background: var(--selected); }
+.step-row.drop-before { box-shadow: inset 0 3px 0 var(--primary); }
+.step-row.drop-after { box-shadow: inset 0 -3px 0 var(--primary); }
+
+.builder-do-result { padding: 0 16px; }
+.panel-message { margin-top: 10px; }
+.data-factory-panel h3 { margin: 18px 0 8px; font-size: 14px; }
+
 /* Error/hint sentences must not inherit the label capitalization. */
 .field > span.field-error,
 .field > span.field-hint { text-transform: none; }

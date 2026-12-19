@@ -8,6 +8,7 @@ import type {
   MetadataObject,
   OrgMetadata,
 } from "./types.js";
+import { describeLwcComponent } from "./lwc.js";
 
 /** Normalise a label for comparison: case, spacing, required markers. */
 export function normalizeLabel(raw: string): string {
@@ -35,7 +36,7 @@ function typeCompatible(snapshot: ElementSnapshot, field: MetadataField): boolea
   const t = field.type.toLowerCase();
   const input = (snapshot.inputType ?? "").toLowerCase();
   const role = (snapshot.role ?? "").toLowerCase();
-  if (role === "combobox" || input === "select") {
+  if (role === "combobox" || input === "select" || describeLwcComponent(snapshot).kind === "combobox") {
     // Reference fields render as search comboboxes in Lightning.
     return t === "picklist" || t === "multipicklist" || t === "combobox" || t === "reference";
   }
@@ -50,6 +51,28 @@ function typeCompatible(snapshot: ElementSnapshot, field: MetadataField): boolea
     return t === "textarea" || t === "string";
   }
   return true;
+}
+
+/**
+ * Element kinds whose control type is unambiguous: a combobox cannot
+ * be a plain text field, a checkbox cannot be a picklist, and so on.
+ * When label hits exist but none is type-compatible, the capture is
+ * surfaced for repair instead of resolving confidently to a field
+ * the control cannot edit.
+ */
+function hasStrongTypeSignal(snapshot: ElementSnapshot): boolean {
+  const input = (snapshot.inputType ?? "").toLowerCase();
+  const role = (snapshot.role ?? "").toLowerCase();
+  return (
+    describeLwcComponent(snapshot).kind === "combobox" ||
+    role === "combobox" ||
+    role === "checkbox" ||
+    role === "switch" ||
+    input === "select" ||
+    input === "checkbox" ||
+    input === "date" ||
+    snapshot.tagName.toLowerCase() === "textarea"
+  );
 }
 
 interface Hit {
@@ -190,6 +213,20 @@ export function resolveField(
 ): FieldResolution {
   const role = (snapshot.role ?? "").toLowerCase();
   const tag = snapshot.tagName.toLowerCase();
+  const lwc = describeLwcComponent(snapshot);
+  // Lightning button / tab / datatable captures are not fields, even
+  // when their label also matches a field label. Surface the right
+  // step kind instead of misresolving them as fields.
+  if (lwc.kind === "button" || lwc.kind === "tab" || lwc.kind === "datatable") {
+    return {
+      status: "unresolved",
+      confidence: 0,
+      method: "unresolved",
+      candidates: [],
+      reason: lwc.reason,
+      needsRepair: lwc.needsRepair,
+    };
+  }
   if (role === "button" || role === "link" || tag === "button" || tag === "a") {
     return {
       status: "unresolved",
@@ -201,7 +238,79 @@ export function resolveField(
     };
   }
 
-  const rawLabel = snapshot.label ?? snapshot.ariaLabel ?? snapshot.placeholder ?? "";
+  // lightning-input-field / lightning-output-field carry the field API
+  // name in field-name, and the enclosing form carries the object in
+  // object-api-name. That identity beats any label matching; when it
+  // points at several objects (or contradicts the page context) the
+  // ambiguity is surfaced with candidates, never guessed.
+  const contextObjectName =
+    snapshot.pageContext.objectApiName ?? lwc.objectApiName;
+  if (lwc.fieldName) {
+    const fieldName = lwc.fieldName;
+    const globalHits: Hit[] = [];
+    for (const object of metadata.objects) {
+      const field = object.fields.find(
+        (f) => f.apiName.toLowerCase() === fieldName.toLowerCase(),
+      );
+      if (field) globalHits.push({ object, field, matchedBy: "apiName" });
+    }
+    const contextHit = contextObjectName
+      ? globalHits.find(
+          (h) => h.object.apiName.toLowerCase() === contextObjectName.toLowerCase(),
+        )
+      : undefined;
+    if (contextHit) {
+      return resolved(
+        contextHit,
+        0.99,
+        "field-name-attribute",
+        `field-name="${fieldName}" on ${contextHit.object.apiName} identifies this field directly.`,
+      );
+    }
+    if (contextObjectName && globalHits.length > 0) {
+      return ambiguous(
+        globalHits,
+        `field-name="${fieldName}" is not a field on ${contextObjectName} in the loaded metadata, ` +
+          `but exists on ${globalHits.map((h) => h.object.apiName).join(", ")}. ` +
+          "Refresh metadata or pick the right object.",
+      );
+    }
+    if (globalHits.length === 1) {
+      return resolved(
+        globalHits[0],
+        0.95,
+        "field-name-attribute",
+        `field-name="${fieldName}" uniquely identifies ${globalHits[0].object.apiName}.${globalHits[0].field.apiName}.`,
+      );
+    }
+    if (globalHits.length > 1) {
+      return ambiguous(
+        globalHits,
+        `field-name="${fieldName}" exists on ${globalHits.length} objects ` +
+          `(${globalHits.map((h) => h.object.apiName).join(", ")}) and no object context was captured; pick the right one.`,
+      );
+    }
+    return {
+      status: "unresolved",
+      confidence: 0,
+      method: "unresolved",
+      candidates: [],
+      reason:
+        `field-name="${fieldName}" does not match any field in the loaded metadata. ` +
+        "Refresh metadata, or confirm the field manually.",
+      needsRepair: true,
+    };
+  }
+
+  // The host label attribute is authoritative for base field
+  // components; for anything else (for example a wrapping accordion
+  // section label) the captured inner label wins.
+  const hostLabel =
+    lwc.kind === "combobox" || lwc.kind === "field" || lwc.kind === "input-field"
+      ? snapshot.componentLabel
+      : undefined;
+  const rawLabel =
+    hostLabel ?? snapshot.label ?? snapshot.ariaLabel ?? snapshot.placeholder ?? "";
   if (!rawLabel.trim()) {
     return {
       status: "unresolved",
@@ -214,14 +323,23 @@ export function resolveField(
   }
   const { label, apiName: apiHint } = splitLabelAndApiName(rawLabel);
 
-  // 1. Match inside the page-object context.
-  const contextName = snapshot.pageContext.objectApiName;
+  // 1. Match inside the page-object context (page URL object, or the
+  // object-api-name of the enclosing record form).
+  const contextName = contextObjectName;
   if (contextName) {
     const contextObjects = metadata.objects.filter(
       (o) => o.apiName.toLowerCase() === contextName.toLowerCase(),
     );
     let hits = findHits(contextObjects, label, apiHint);
     const compatible = hits.filter((h) => typeCompatible(snapshot, h.field));
+    if (hits.length > 0 && compatible.length === 0 && hasStrongTypeSignal(snapshot)) {
+      return pageObjectFallback(snapshot, label, pageObjects) ?? ambiguous(
+        hits,
+        `Label "${label}" matches ${hits.map((h) => `${h.object.apiName}.${h.field.apiName} (${h.field.type})`).join(", ")} ` +
+          `on ${contextName}, but this ${describeLwcComponent(snapshot).kind} control cannot edit that field type. ` +
+          "Confirm the field manually or refresh metadata.",
+      );
+    }
     if (compatible.length > 0) hits = compatible;
     if (hits.length === 1) {
       const byApi = hits[0].matchedBy === "apiName";
@@ -245,6 +363,14 @@ export function resolveField(
   // 2. Globally unique label match, then API-name-like label.
   let hits = findHits(metadata.objects, label, apiHint);
   const compatible = hits.filter((h) => typeCompatible(snapshot, h.field));
+  if (hits.length > 0 && compatible.length === 0 && hasStrongTypeSignal(snapshot)) {
+    return pageObjectFallback(snapshot, label, pageObjects) ?? ambiguous(
+      hits,
+      `Label "${label}" matches ${hits.map((h) => `${h.object.apiName}.${h.field.apiName} (${h.field.type})`).join(", ")}, ` +
+        `but this ${describeLwcComponent(snapshot).kind} control cannot edit that field type. ` +
+        "Confirm the field manually or refresh metadata.",
+    );
+  }
   if (compatible.length > 0) hits = compatible;
   if (hits.length === 1) {
     const byApi = hits[0].matchedBy === "apiName";

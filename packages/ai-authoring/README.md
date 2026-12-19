@@ -35,3 +35,33 @@ draft test steps, using the user's own LLM API key.
   new steps array with the locator repaired (original untouched), or
   `rejectHealingProposal(...)` returns the steps unchanged. A
   proposal can be decided exactly once, and the decider is recorded.
+
+## Settings shape (bring your own key)
+
+Persisted settings deliberately have **no API key field**:
+
+```ts
+import {
+  validateAiSettings, aiSettingsFromEnv, providerFromSettings,
+} from '@orgsaathi/ai-authoring';
+
+const settings = {
+  provider: 'openai-compatible',          // only supported shape today
+  model: 'gpt-4o-mini',
+  baseUrl: 'https://api.openai.com/v1',   // https required (localhost exempt)
+  apiKeyEnvVar: 'ORGSAATHI_AI_API_KEY',   // variable NAME, never the key
+  temperature: 0.2,
+};
+validateAiSettings(settings); // [] when valid; rejects any apiKey/secret field
+
+const { settings: fromEnv, hasKey } = aiSettingsFromEnv(process.env);
+// hasKey reports presence only; the key itself is never returned.
+const provider = providerFromSettings(fromEnv, process.env.ORGSAATHI_AI_API_KEY!);
+```
+
+The key is supplied per session (environment variable or OS
+credential store), held in memory only, sent only to the configured
+endpoint, and never written to project files, settings JSON, logs,
+or error messages. Validation also rejects base URLs with embedded
+credentials. With no key available, generation is unavailable and
+the live-proof harness reports `skipped` — nothing blocks.

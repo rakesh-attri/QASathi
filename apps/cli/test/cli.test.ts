@@ -9,6 +9,33 @@ import { pathToFileURL } from 'node:url';
 
 const dir = mkdtempSync(join(tmpdir(), 'orgsaathi-cli-'));
 
+/**
+ * Browser-test gate: a real Chromium must exist before UI tests run.
+ * Checks, in order, an explicit ORGSAATHI_CHROMIUM_PATH, the
+ * Playwright bundled Chromium (what the driver launches by
+ * default), and a /tmp/chromium fallback. Returns false to skip.
+ */
+async function chromiumAvailable(): Promise<boolean> {
+  const explicit = process.env.ORGSAATHI_CHROMIUM_PATH;
+  if (explicit) return existsSync(explicit);
+  try {
+    // Playwright is a dependency of @orgsaathi/playwright-driver,
+    // hoisted to the workspace root; resolve it dynamically so this
+    // package does not need its own Playwright dependency.
+    const playwright = (await import('playwright' as string)) as {
+      chromium: { executablePath: () => string };
+    };
+    if (existsSync(playwright.chromium.executablePath())) return true;
+  } catch {
+    // Playwright not resolvable here; fall through to the fallback.
+  }
+  if (existsSync('/tmp/chromium')) {
+    process.env.ORGSAATHI_CHROMIUM_PATH = '/tmp/chromium';
+    return true;
+  }
+  return false;
+}
+
 function writeTestFile(name: string, content: unknown): string {
   const file = join(dir, name);
   writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
@@ -101,6 +128,21 @@ test('unknown commands print usage with exit code 2', () => {
   assert.match(result.stderr.join('\n'), /Usage:/);
 });
 
+test('invalid ORGSAATHI_BROWSER is a clean exit 1, no stack trace', async () => {
+  const file = writeTestFile('browser-env.testcase.json', {
+    formatVersion: 1,
+    name: 'Browser Env',
+    steps: [{ type: 'utility.log', message: 'hello' }],
+  });
+  const result = await runCliAsync(['run', file], { ORGSAATHI_BROWSER: 'netscape' });
+  assert.equal(result.exitCode, 1);
+  const stderr = result.stderr.join('\n');
+  assert.match(stderr, /Unknown browser "netscape"/);
+  assert.match(stderr, /ORGSAATHI_BROWSER/);
+  assert.doesNotMatch(stderr, /\n\s+at /, 'no stack trace lines');
+  assert.equal(result.stderr.length, 1, 'one clean message line');
+});
+
 
 const fixtureHtml = `<!doctype html><html><body>
 <label>Last Name <input id="ln"></label>
@@ -109,11 +151,10 @@ const fixtureHtml = `<!doctype html><html><body>
 <div id="msg"></div></body></html>`;
 
 test('CLI run executes against a local fixture, data-driven, with HTML report', async (t) => {
-  if (!process.env.ORGSAATHI_CHROMIUM_PATH && !existsSync('/tmp/chromium')) {
-    t.skip('No Chromium available (set ORGSAATHI_CHROMIUM_PATH)');
+  if (!(await chromiumAvailable())) {
+    t.skip('No Chromium available (install the Playwright bundled Chromium or set ORGSAATHI_CHROMIUM_PATH)');
     return;
   }
-  process.env.ORGSAATHI_CHROMIUM_PATH ??= '/tmp/chromium';
   const page = writeTestFile('lead.html', fixtureHtml);
   const data = writeTestFile('rows.csv', 'LastName,Company\nSharma,Acme\nPatel,Beta\n');
   const file = writeTestFile('ui-run.testcase.json', {
@@ -147,6 +188,7 @@ test('parseRunFlags reads --video and the other run flags', () => {
       data: 'rows.csv', report: 'r.html', url: 'https://x', screenshots: 'shots',
       videoDir: 'videos', auth: undefined, junit: undefined, reportFormat: undefined,
       dataTable: undefined, dataQuery: undefined,
+      mode: undefined, screenshotEachStep: undefined,
     },
   );
   assert.equal(parseRunFlags([]).videoDir, undefined);
@@ -201,11 +243,10 @@ test('cycle due, cycle run auto-links results, dashboard export', async () => {
 });
 
 test('CLI --data accepts .xlsx rows', async (t) => {
-  if (!process.env.ORGSAATHI_CHROMIUM_PATH && !existsSync('/tmp/chromium')) {
-    t.skip('No Chromium available (set ORGSAATHI_CHROMIUM_PATH)');
+  if (!(await chromiumAvailable())) {
+    t.skip('No Chromium available (install the Playwright bundled Chromium or set ORGSAATHI_CHROMIUM_PATH)');
     return;
   }
-  process.env.ORGSAATHI_CHROMIUM_PATH ??= '/tmp/chromium';
   const page = writeTestFile('lead-xlsx.html', fixtureHtml);
   const data = join(dir, 'rows.xlsx');
   const { copyFileSync } = await import('node:fs');
@@ -239,7 +280,78 @@ test('resolveReportTarget covers html, junit spellings, and bad formats', () => 
   );
   assert.equal(resolveReportTarget(parseRunFlags([])), undefined);
   const bad = resolveReportTarget(parseRunFlags(['--report-format', 'tap']));
-  assert.ok(bad && 'error' in bad && /html or junit/.test(bad.error));
+  assert.ok(bad && 'error' in bad && /html, junit, or pdf/.test(bad.error));
+});
+
+test('resolveReportTarget covers pdf spellings', () => {
+  assert.deepEqual(resolveReportTarget(parseRunFlags(['--report', 'pdf'])), { format: 'pdf', path: 'orgsaathi-report.pdf' });
+  assert.deepEqual(resolveReportTarget(parseRunFlags(['--report', 'pdf=out/report.pdf'])), { format: 'pdf', path: 'out/report.pdf' });
+  assert.deepEqual(resolveReportTarget(parseRunFlags(['--report', 'report.pdf'])), { format: 'pdf', path: 'report.pdf' });
+  assert.deepEqual(
+    resolveReportTarget(parseRunFlags(['--report', 'report.out', '--report-format', 'pdf'])),
+    { format: 'pdf', path: 'report.out' },
+  );
+  assert.deepEqual(
+    resolveReportTargets(parseRunFlags(['--junit', 'r.xml', '--report', 'pdf=r.pdf'])),
+    [{ format: 'junit', path: 'r.xml' }, { format: 'pdf', path: 'r.pdf' }],
+  );
+});
+
+test('--report pdf writes a PDF report; --mode builder runs, --mode debug is rejected clearly', async () => {
+  const file = writeTestFile('pdf.testcase.json', {
+    formatVersion: 1, name: 'PDF Smoke',
+    steps: [
+      { type: 'utility.log', message: 'hello' },
+      { type: 'assert.value', actual: 'a', equals: 'a' },
+    ],
+  });
+  const pdfFile = join(dir, 'report.pdf');
+  const result = await runCliAsync(['run', file, '--report', `pdf=${pdfFile}`], {});
+  assert.equal(result.exitCode, 0, result.stdout.join('\n') + result.stderr.join('\n'));
+  assert.match(result.stdout.join('\n'), /PDF report written to/);
+  const pdf = readFileSync(pdfFile, 'latin1');
+  assert.ok(pdf.startsWith('%PDF-1.4'), 'PDF header');
+  assert.ok(pdf.trimEnd().endsWith('%%EOF'), 'PDF trailer');
+  assert.match(pdf, /PDF Smoke/);
+  assert.match(pdf, /Status: passed/);
+
+  const builder = await runCliAsync(['run', file, '--mode', 'builder'], {});
+  assert.equal(builder.exitCode, 0, builder.stdout.join('\n') + builder.stderr.join('\n'));
+
+  const debug = await runCliAsync(['run', file, '--mode', 'debug'], {});
+  assert.equal(debug.exitCode, 2);
+  assert.match(debug.stderr.join('\n'), /interactive Studio session/);
+
+  const badMode = await runCliAsync(['run', file, '--mode', 'turbo'], {});
+  assert.equal(badMode.exitCode, 2);
+  assert.match(badMode.stderr.join('\n'), /Unknown --mode "turbo"/);
+});
+
+test('external API check steps do not need Salesforce auth', async () => {
+  const { createServer } = await import('node:http');
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('healthy');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  try {
+    const file = writeTestFile('http-check.testcase.json', {
+      formatVersion: 1, name: 'External Health',
+      steps: [
+        {
+          type: 'api.httpCheck', url: `http://127.0.0.1:${port}/health`,
+          expectedStatus: 200, bodyContains: 'healthy',
+        },
+      ],
+    });
+    const result = await runCliAsync(['run', file], {});
+    assert.equal(result.exitCode, 0, result.stdout.join('\n') + result.stderr.join('\n'));
+    assert.match(result.stdout.join('\n'), /External Health: passed/);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 test('--junit plus --report writes both formats from one run', () => {

@@ -9,6 +9,11 @@ import { ipcMain } from 'electron';
 export interface TestManagementStore {
   load(): unknown;
   save(state: unknown): void;
+  /**
+   * Called after a save with the previous and new state, for audit
+   * entries (defect created / status changed / removed).
+   */
+  onSave?: (before: unknown, after: unknown) => void;
 }
 
 const EMPTY_STATE = {
@@ -39,7 +44,9 @@ export function registerTestManagementIpc(store: TestManagementStore): void {
   );
   ipcMain.handle('test-management:save', (_event, state: unknown) =>
     toResult(() => {
+      const before = store.onSave ? store.load() : null;
       store.save(state);
+      store.onSave?.(before, state);
       return { saved: true };
     }),
   );
